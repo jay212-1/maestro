@@ -1,7 +1,7 @@
 //! The window's side: keeps the engine running and the connection to it.
 
 use crate::{spawn_detached, ENGINE_ARG};
-use mae_core::ipc::{RunInfo, ToEngine, ToWindow, RUN_FILE};
+use mae_core::ipc::{RunInfo, Status, ToEngine, ToWindow, RUN_FILE};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,10 @@ struct Inner {
     out: Option<TcpStream>,
     /// Sent again after every (re)connection.
     open: Option<ToEngine>,
+    load: Option<ToEngine>,
+    /// STOP was pressed without a connection: a new engine must not go on.
+    stop: bool,
+    status: Status,
 }
 
 struct Shared {
@@ -76,6 +80,9 @@ impl Link {
                 restarts: 0,
                 out: None,
                 open: None,
+                load: None,
+                stop: false,
+                status: Status::default(),
             }),
             stop: AtomicBool::new(false),
             wake: Box::new(wake),
@@ -93,6 +100,27 @@ impl Link {
 
     pub fn restarts(&self) -> u32 {
         self.shared.lock().restarts
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.lock().status.clone()
+    }
+
+    pub fn send(&self, m: ToEngine) {
+        let mut i = self.shared.lock();
+        if i.out.is_none() && m == ToEngine::Stop {
+            i.stop = true;
+        }
+        if let Some(s) = &i.out {
+            if let Err(e) = send(s, &m) {
+                // Half a message may be out: start over.
+                tracing::error!("engine: {e}");
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        if matches!(m, ToEngine::Load { .. }) {
+            i.load = Some(m);
+        }
     }
 
     /// Tell the engine what is open.
@@ -152,7 +180,11 @@ fn keep(shared: &Shared, config: &Path, program: &Path) {
         children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         if let Some(s) = connect(config) {
             was_connected |= talk(shared, s);
-            shared.lock().out = None;
+            {
+                let mut i = shared.lock();
+                i.out = None;
+                i.status.playing = None;
+            }
             if shared.lock().state == EngineState::Busy {
                 return;
             }
@@ -221,7 +253,10 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
                 }
                 pid = Some(p);
                 let mut i = shared.lock();
-                if let Some(m) = &i.open {
+                if std::mem::take(&mut i.stop) {
+                    let _ = send(&s, &ToEngine::Stop);
+                }
+                for m in [&i.open, &i.load].into_iter().flatten() {
                     let _ = send(&s, m);
                 }
                 i.out = s.try_clone().ok();
@@ -230,7 +265,17 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
                 shared.set(EngineState::Busy);
                 return false;
             }
-            Ok(ToWindow::Status { .. }) => {}
+            Ok(ToWindow::Status(st)) => {
+                let changed = {
+                    let mut i = shared.lock();
+                    let changed = i.status != *st;
+                    i.status = *st;
+                    changed
+                };
+                if changed {
+                    (shared.wake)();
+                }
+            }
             Err(e) => tracing::warn!("message from the engine: {e}"),
         }
         if let Some(pid) = pid {

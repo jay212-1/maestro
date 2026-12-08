@@ -5,5 +5,6 @@ pub mod file;
 pub mod ipc;
 pub mod paths;
 pub mod show;
+pub mod tempo;
 
 pub use show::Show;

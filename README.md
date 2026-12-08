@@ -3,8 +3,8 @@
 Click, cues and conductor screen for live shows, part of the Showtime Suite. Written in Rust (egui),
 for macOS, Windows and Linux.
 
-**Status: 0.1, in progress.** The frame works: show files, EDIT and SHOW mode, and an engine process
-that is watched over. There is no click yet. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
+**Status: 0.2, in progress.** Songs with tempo maps, click, cues and announcements work. Timecode,
+conductor screen and phones are still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
 
 ## Install
 
@@ -22,6 +22,12 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 MAESTRO_SHOTS=/some/folder cargo test -p maestro --test ui   # UI tests also write screenshots
+```
+
+Measure the click through a loopback device, while Maestro plays into it:
+
+```bash
+cargo run --release -p mae-audio --example listen -- "BlackHole 64ch" 60
 ```
 
 Logs are in the `logs` folder of Maestro's settings (macOS: `~/Library/Application Support/maestro`).

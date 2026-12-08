@@ -26,11 +26,14 @@ there). No release without Jan's go-ahead.
 ## Layout
 
 - `crates/mae-core` – pure: the show and its file (`file.rs`: JSON, `schema_version`, atomic save),
-  messages between window and engine (`ipc.rs`), `MAESTRO_CONFIG_DIR` (`paths.rs`).
-- `crates/mae-engine` – `server.rs` (the engine process, restarts a vanished window), `link.rs` (the
+  tempo map to times (`tempo.rs`), messages between window and engine (`ipc.rs`),
+  `MAESTRO_CONFIG_DIR` (`paths.rs`).
+- `crates/mae-audio` – the click: `score.rs` (a song as sample positions), `render.rs` (the audio
+  thread: no allocation, no locks), `output.rs` (the device, or a silent clock).
+- `crates/mae-engine` – `player.rs` (the transport, a thread of its own), `server.rs` (the engine process, restarts a vanished window), `link.rs` (the
   window's side, restarts a vanished engine), `log.rs`.
-- `crates/maestro` – the one program: the egui window, or with `--engine` the engine. `theme.rs` has
-  the suite colours; `open_files*.rs` are copies from Pulse.
+- `crates/maestro` – the one program: the egui window, or with `--engine` the engine. `app_edit.rs`,
+  `app_show.rs`: the two modes; `say.rs`: announcements; `theme.rs` has the suite colours; `open_files*.rs` are copies from Pulse.
 - One program for all processes: launcher and installers handle one program per app.
 - `scripts/setup.sh` and `scripts/ui.sh` are identical copies of the files in the other suite
   apps – change all of them together.

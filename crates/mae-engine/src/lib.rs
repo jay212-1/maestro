@@ -6,8 +6,10 @@
 //! * The engine starts the window again when it vanished without quitting
 //!   ([`server`]).
 
+pub mod clock;
 pub mod link;
 pub mod log;
+pub mod player;
 pub mod server;
 
 use std::path::Path;

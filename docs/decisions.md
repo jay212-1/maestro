@@ -14,3 +14,8 @@
 - 2026-12-08: Ein Programm `maestro`, das sich mit `--engine` (später auch für NDI) selbst als eigenen Prozess startet, statt drei Programmdateien. Launcher und Installer der Suite gehen von einem Programm pro App aus.
 - 2026-12-08: MSRV 1.89 (Suite: 1.85) wegen `File::try_lock`: Die Sperre sorgt für genau eine Engine und verschwindet auch nach einem Absturz.
 - 2026-12-08: Ein verschwundenes Fenster startet die Engine höchstens 3-mal pro Minute neu. Eine stumme Engine wird nur gemeldet, nicht beendet: Ihr Click läuft womöglich noch.
+- 2026-12-08: Das Audiogerät läuft mit seiner eigenen Samplerate; Maestro stellt sie nie um. Ist das gewählte Gerät weg, spielt Maestro stumm weiter statt auf einem anderen Gerät (das könnte die PA sein).
+- 2026-12-08: GO startet den ausgewählten Song. Läuft er schon, passiert nichts (Schutz vor doppeltem Druck); läuft ein anderer, löst GO ihn ab. Am Songende wird der nächste ausgewählt, aber nicht gestartet.
+- 2026-12-08: Nach einem Absturz der Engine läuft der Song dort weiter, wo er ohne Absturz wäre, wenn sie innerhalb von 15 s zurück ist.
+- 2026-12-08: Solange ein Song läuft, lässt sich keine andere Show öffnen.
+- 2026-12-08: Offline-Stimmen: macOS `say`, Windows System.Speech, Linux `espeak-ng`.

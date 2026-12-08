@@ -1,0 +1,614 @@
+//! EDIT: the setlist, the song editor, the click sound and the audio outputs.
+
+use crate::app::App;
+use crate::say::{self, Voice};
+use crate::theme;
+use egui::{ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
+use mae_core::ipc::{AudioSettings, ToEngine};
+use mae_core::show::{ClickSound, Cue, Show, Song, Tempo, BPM, COLORS, MAX_BARS};
+use mae_core::tempo::Timeline;
+use std::time::{Duration, Instant};
+
+/// What the pages want done after drawing.
+enum Act {
+    Import(usize),
+    Speak(usize),
+}
+
+pub(crate) fn mmss(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn title(s: &Song) -> &str {
+    if s.title.is_empty() {
+        "Untitled song"
+    } else {
+        &s.title
+    }
+}
+
+fn section(ui: &mut Ui, text: &str) {
+    ui.add_space(14.0);
+    ui.label(RichText::new(text).strong().color(theme::BRAND));
+}
+
+pub(crate) fn color(name: &str) -> egui::Color32 {
+    match name {
+        "red" => theme::ERROR,
+        "orange" => theme::BRAND,
+        "yellow" => theme::WARN,
+        "green" => theme::OK,
+        "blue" => theme::ACCENT,
+        "purple" => egui::Color32::from_rgb(168, 85, 247),
+        _ => theme::MUTED,
+    }
+}
+
+impl App {
+    pub(crate) fn setlist_edit(&mut self, ui: &mut Ui) {
+        let Some(doc) = &mut self.doc else { return };
+        let before = doc.show.clone();
+        let songs = &mut doc.show.songs;
+        let mut edit = self.edit;
+        if ui
+            .selectable_label(edit.is_none(), "Show settings")
+            .clicked()
+        {
+            edit = None;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SETLIST").small().color(theme::MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Add song").clicked() {
+                    let id = before.next_id();
+                    let at = songs.iter().position(|s| Some(s.id) == edit);
+                    let at = at.map_or(songs.len(), |i| i + 1);
+                    songs.insert(
+                        at,
+                        Song {
+                            id,
+                            title: format!("Song {id}"),
+                            ..Song::default()
+                        },
+                    );
+                    edit = Some(id);
+                }
+            });
+        });
+        let at = songs.iter().position(|s| Some(s.id) == edit);
+        ui.horizontal(|ui| {
+            let on = |ok: bool, ui: &mut Ui, t: &str| {
+                ui.add_enabled(ok, egui::Button::new(t).small()).clicked()
+            };
+            let Some(i) = at else {
+                ui.label(
+                    RichText::new("No song selected")
+                        .small()
+                        .color(theme::MUTED),
+                );
+                return;
+            };
+            if on(i > 0, ui, "Up") {
+                songs.swap(i, i - 1);
+            }
+            if on(i + 1 < songs.len(), ui, "Down") {
+                songs.swap(i, i + 1);
+            }
+            if on(true, ui, "Duplicate") {
+                let mut s = songs[i].clone();
+                s.id = before.next_id();
+                s.title.push_str(" copy");
+                edit = Some(s.id);
+                songs.insert(i + 1, s);
+            }
+            if on(true, ui, "Delete") {
+                songs.remove(i);
+                edit = songs.get(i).or(songs.last()).map(|s| s.id);
+            }
+        });
+        let playing = self.status.playing.as_ref().map(|p| p.song);
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (i, s) in songs.iter().enumerate() {
+                let mut t = RichText::new(format!("{}  {}", i + 1, title(s)));
+                if playing == Some(s.id) {
+                    t = t.color(theme::OK);
+                }
+                let b = egui::Button::selectable(edit == Some(s.id), t).truncate();
+                let size = egui::vec2(ui.available_width(), 28.0);
+                let left = egui::Layout::left_to_right(egui::Align::Center).with_main_justify(true);
+                let r = ui.allocate_ui_with_layout(
+                    size,
+                    left.with_main_align(egui::Align::Min),
+                    |ui| ui.add(b),
+                );
+                if r.inner.clicked() {
+                    edit = Some(s.id);
+                }
+            }
+        });
+        if edit != self.edit {
+            self.edit = edit;
+            self.taps.clear();
+        }
+        self.edited(before);
+    }
+
+    pub(crate) fn edit_page(&mut self, ui: &mut Ui) {
+        let Some(doc) = &mut self.doc else { return };
+        let before = doc.show.clone();
+        let id = self.edit;
+        let mut acts = Vec::new();
+        let busy: Vec<String> = self
+            .speaking
+            .iter()
+            .filter(|(s, _)| Some(*s) == id)
+            .map(|(_, t)| t.clone())
+            .collect();
+        let mut voice = self.settings.voice;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            match doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
+                Some(song) => {
+                    // Not under the fingers of someone typing a number.
+                    let idle = ui.ctx().memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.pointer.any_down());
+                    if idle {
+                        song.tempo.sort_by_key(|t| t.bar);
+                        song.cues.sort_by_key(|c| (c.bar, c.beat));
+                    }
+                    song_head(ui, song);
+                    tempo_table(ui, song, &mut self.taps);
+                    cue_table(ui, song, &busy, &mut voice, &mut acts);
+                }
+                None => show_settings(ui, &mut doc.show),
+            }
+        });
+        if voice != self.settings.voice {
+            self.settings.voice = voice;
+            self.settings.save();
+        }
+        self.edited(before);
+        for a in acts {
+            self.announcement(a);
+        }
+    }
+
+    fn announcement(&mut self, act: Act) {
+        let (Some(doc), Some(id)) = (&mut self.doc, self.edit) else {
+            return;
+        };
+        let Some(dir) = doc.path.parent().map(|p| p.to_path_buf()) else {
+            return;
+        };
+        let before = doc.show.clone();
+        let Some(song) = doc.show.songs.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        match act {
+            Act::Import(i) => {
+                if !self.dialogs {
+                    return;
+                }
+                let d = rfd::FileDialog::new().add_filter("WAV", &["wav", "WAV"]);
+                let (Some(p), Some(cue)) = (d.pick_file(), song.cues.get_mut(i)) else {
+                    return;
+                };
+                match say::import(&dir, &p) {
+                    Ok(f) => {
+                        if cue.text.is_empty() {
+                            cue.text = p.file_stem().unwrap_or_default().to_string_lossy().into();
+                        }
+                        cue.audio = f;
+                        self.edited(before);
+                    }
+                    Err(e) => self.say(format!("Could not copy the file: {e}"), theme::ERROR),
+                }
+            }
+            Act::Speak(i) => {
+                let Some(text) = song.cues.get(i).map(|c| c.text.clone()) else {
+                    return;
+                };
+                let (tx, voice) = (self.spoken.0.clone(), self.settings.voice);
+                let (path, ctx) = (doc.path.clone(), self.ctx.clone());
+                let job = (id, text.clone());
+                let made = std::thread::Builder::new().spawn(move || {
+                    let file = say::speak(&dir, &text, voice);
+                    let _ = tx.send((path, id, text, file));
+                    ctx.request_repaint();
+                });
+                match made {
+                    Ok(_) => self.speaking.push(job),
+                    Err(e) => self.say(format!("Could not speak: {e}"), theme::ERROR),
+                }
+            }
+        }
+    }
+
+    /// Announcements that were made meanwhile.
+    pub(crate) fn take_spoken(&mut self) {
+        while let Ok((path, id, text, file)) = self.spoken.1.try_recv() {
+            self.speaking.retain(|j| *j != (id, text.clone()));
+            let file = match file {
+                Ok(f) => f,
+                Err(e) => {
+                    self.say(format!("Could not speak \"{text}\": {e}"), theme::ERROR);
+                    continue;
+                }
+            };
+            let Some(doc) = self.doc.as_mut().filter(|d| d.path == path) else {
+                continue;
+            };
+            let before = doc.show.clone();
+            for s in doc.show.songs.iter_mut().filter(|s| s.id == id) {
+                for c in &mut s.cues {
+                    if c.text == text && c.audio.is_empty() {
+                        c.audio.clone_from(&file);
+                    }
+                }
+            }
+            self.edited(before);
+        }
+    }
+
+    pub(crate) fn audio_window(&mut self, ctx: &egui::Context) {
+        let Some(mut s) = self.audio.clone() else {
+            return;
+        };
+        let before = s.clone();
+        let mut open = true;
+        egui::Window::new("Audio outputs")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.label("These settings belong to this computer, not to the show.");
+                ui.add_space(6.0);
+                let name = s.device.clone().unwrap_or("System default".into());
+                ComboBox::from_label("Device")
+                    .selected_text(name)
+                    .width(300.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.device, None, "System default");
+                        for d in &self.status.devices {
+                            ui.selectable_value(&mut s.device, Some(d.name.clone()), &d.name);
+                        }
+                    });
+                let a = &self.status.audio;
+                match &a.error {
+                    Some(e) => ui.colored_label(theme::ERROR, format!("No sound: {e}")),
+                    None => ui.label(
+                        RichText::new(format!("{} Hz, {} outputs", a.rate, a.channels))
+                            .color(theme::MUTED),
+                    ),
+                };
+                let known = match &s.device {
+                    Some(n) => self.status.devices.iter().find(|d| d.name == *n),
+                    None => None,
+                };
+                let most = known
+                    .map_or(a.channels, |d| d.channels)
+                    .max(highest(&s))
+                    .clamp(2, 64) as u16;
+                outputs(ui, "Click", &mut s.click_out, &mut s.click_db, most);
+                outputs(ui, "Announcements", &mut s.say_out, &mut s.say_db, most);
+            });
+        if s != before {
+            self.send(ToEngine::Audio {
+                settings: s.clone(),
+            });
+        }
+        self.audio = open.then_some(s);
+    }
+}
+
+fn highest(s: &AudioSettings) -> usize {
+    let all = s.click_out.iter().chain(&s.say_out);
+    all.map(|c| usize::from(*c) + 1).max().unwrap_or(2)
+}
+
+fn outputs(ui: &mut Ui, what: &str, outs: &mut Vec<u16>, db: &mut f32, most: u16) {
+    section(ui, what);
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(440.0);
+        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+        for c in 0..most {
+            let on = outs.contains(&c);
+            if ui.selectable_label(on, format!("{}", c + 1)).clicked() {
+                if on {
+                    outs.retain(|o| *o != c);
+                } else {
+                    outs.push(c);
+                    outs.sort_unstable();
+                }
+            }
+        }
+    });
+    if outs.is_empty() {
+        ui.colored_label(theme::WARN, "No output chosen: not audible");
+    }
+    ui.add(Slider::new(db, -40.0..=6.0).suffix(" dB").text("Level"));
+}
+
+fn show_settings(ui: &mut Ui, show: &mut Show) {
+    let l = ui.label("Show name");
+    ui.add(TextEdit::singleline(&mut show.name).desired_width(420.0))
+        .labelled_by(l.id);
+    ui.add_space(8.0);
+    let l = ui.label("Notes");
+    ui.add(
+        TextEdit::multiline(&mut show.notes)
+            .desired_width(420.0)
+            .desired_rows(5),
+    )
+    .labelled_by(l.id);
+    section(ui, "Click sound");
+    let c = &mut show.click;
+    ui.horizontal(|ui| {
+        for s in ClickSound::ALL {
+            ui.selectable_value(&mut c.sound, s, s.label());
+        }
+    });
+    for (db, text) in [
+        (&mut c.accent_db, "First beat"),
+        (&mut c.beat_db, "Other beats"),
+        (&mut c.sub_db, "Between the beats"),
+    ] {
+        ui.add(Slider::new(db, -40.0..=0.0).suffix(" dB").text(text));
+    }
+    ui.label(
+        RichText::new("Changes are heard at the next start of a song.")
+            .small()
+            .color(theme::MUTED),
+    );
+}
+
+fn song_head(ui: &mut Ui, song: &mut Song) {
+    let l = ui.label("Title");
+    ui.add(
+        TextEdit::singleline(&mut song.title)
+            .desired_width(420.0)
+            .font(egui::TextStyle::Heading),
+    )
+    .labelled_by(l.id);
+    let l = ui.label("Notes (shown in show mode)");
+    ui.add(
+        TextEdit::multiline(&mut song.notes)
+            .desired_width(420.0)
+            .desired_rows(2),
+    )
+    .labelled_by(l.id);
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Bars");
+        ui.add(
+            DragValue::new(&mut song.bars)
+                .range(0..=MAX_BARS)
+                .custom_formatter(|n, _| match n as u32 {
+                    0 => "until stopped".into(),
+                    n => n.to_string(),
+                })
+                .custom_parser(|s| match s.trim() {
+                    "until stopped" => Some(0.0),
+                    s => s.parse().ok(),
+                }),
+        )
+        .on_hover_text("0: the click runs until it is stopped");
+        if song.bars > 0 {
+            let len = Timeline::new(song).end;
+            ui.label(RichText::new(mmss(len)).color(theme::MUTED))
+                .on_hover_text("Length, with the count-in");
+        }
+        ui.add_space(12.0);
+        ui.label("Count-in bars");
+        ui.add(DragValue::new(&mut song.count_in).range(0..=8).speed(0.05));
+        ui.add_space(12.0);
+        ui.label("Clicks per beat");
+        ui.add(
+            DragValue::new(&mut song.subdivision)
+                .range(1..=4)
+                .speed(0.03),
+        );
+        ui.add_space(12.0);
+        ui.checkbox(&mut song.lead, "Wait 0.5 s after GO")
+            .on_hover_text("Gives wireless receivers time, so the first click is not lost");
+    });
+}
+
+type Taps = Vec<(usize, Instant)>;
+
+/// The tempo tapped, after a few taps.
+fn tap(taps: &mut Taps, row: usize, now: Instant) -> Option<f64> {
+    taps.retain(|(r, _)| *r == row);
+    if taps
+        .last()
+        .is_some_and(|(_, t)| now.duration_since(*t) > Duration::from_secs(3))
+    {
+        taps.clear();
+    }
+    taps.push((row, now));
+    if taps.len() > 9 {
+        taps.remove(0);
+    }
+    let (first, n) = (taps.first()?.1, taps.len());
+    let secs = now.duration_since(first).as_secs_f64();
+    (n >= 4 && secs > 0.0).then(|| (60.0 * (n - 1) as f64 / secs).round())
+}
+
+fn tempo_table(ui: &mut Ui, song: &mut Song, taps: &mut Taps) {
+    section(ui, "Tempo");
+    let (mut remove, n) = (None, song.tempo.len());
+    Grid::new("tempo").spacing([12.0, 6.0]).show(ui, |ui| {
+        for h in ["From bar", "BPM (quarters)", "Time", "", "", ""] {
+            ui.label(RichText::new(h).small().color(theme::MUTED));
+        }
+        ui.end_row();
+        for (i, t) in song.tempo.iter_mut().enumerate() {
+            if i == 0 {
+                t.bar = 1;
+                ui.label("1");
+            } else {
+                ui.add(DragValue::new(&mut t.bar).range(2..=MAX_BARS).speed(0.1));
+            }
+            ui.horizontal(|ui| {
+                ui.add(
+                    DragValue::new(&mut t.bpm)
+                        .range(BPM)
+                        .speed(0.2)
+                        .max_decimals(3),
+                );
+                if ui.button("Tap").on_hover_text("Tap the beat").clicked() {
+                    if let Some(b) = tap(taps, i, Instant::now()) {
+                        // One tap per beat of the bar, the tempo in quarters.
+                        let quarters = b * 4.0 / f64::from(t.unit.max(1));
+                        t.bpm = quarters.clamp(*BPM.start(), *BPM.end());
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(DragValue::new(&mut t.beats).range(1..=32).speed(0.05));
+                ui.label("/");
+                ComboBox::from_id_salt(("unit", i))
+                    .width(44.0)
+                    .selected_text(t.unit.to_string())
+                    .show_ui(ui, |ui| {
+                        for u in [1, 2, 4, 8, 16] {
+                            ui.selectable_value(&mut t.unit, u, u.to_string());
+                        }
+                    });
+            });
+            ui.add_enabled_ui(i + 1 < n, |ui| {
+                ui.checkbox(&mut t.ramp, "Glide to the next");
+            });
+            if ui.add_enabled(i > 0, egui::Button::new("Remove")).clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        song.tempo.remove(i);
+    }
+    if song.tempo.is_empty() {
+        song.tempo.push(Tempo::default());
+    }
+    if ui.button("Add tempo change").clicked() {
+        let last = song.tempo.last().copied().unwrap_or_default();
+        song.tempo.push(Tempo {
+            bar: (last.bar + 8).min(MAX_BARS),
+            ramp: false,
+            ..last
+        });
+    }
+}
+
+fn cue_table(
+    ui: &mut Ui,
+    song: &mut Song,
+    busy: &[String],
+    voice: &mut Voice,
+    acts: &mut Vec<Act>,
+) {
+    section(ui, "Cues and announcements");
+    let mut remove = None;
+    Grid::new("cues").spacing([12.0, 6.0]).show(ui, |ui| {
+        if !song.cues.is_empty() {
+            for h in ["Bar", "Beat", "Cue", "Colour", "Announcement", ""] {
+                ui.label(RichText::new(h).small().color(theme::MUTED));
+            }
+            ui.end_row();
+        }
+        for (i, c) in song.cues.iter_mut().enumerate() {
+            ui.add(DragValue::new(&mut c.bar).range(1..=MAX_BARS).speed(0.1));
+            ui.add(DragValue::new(&mut c.beat).range(1..=32).speed(0.05));
+            ui.add_sized(
+                [180.0, 26.0],
+                TextEdit::singleline(&mut c.text).hint_text("Chorus"),
+            );
+            let name = if c.color.is_empty() { "none" } else { &c.color };
+            ComboBox::from_id_salt(("color", i))
+                .width(80.0)
+                .selected_text(RichText::new(name).color(color(&c.color)))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut c.color, String::new(), "none");
+                    for n in COLORS {
+                        let t = RichText::new(n).color(color(n));
+                        ui.selectable_value(&mut c.color, n.to_string(), t);
+                    }
+                });
+            ui.horizontal(|ui| {
+                if busy.contains(&c.text) {
+                    ui.spinner();
+                } else if c.audio.is_empty() {
+                    let ok = !c.text.trim().is_empty();
+                    let b = egui::Button::new("Speak");
+                    let r = ui.add_enabled(ok, b);
+                    if r.on_hover_text("Let the computer speak the cue's text")
+                        .clicked()
+                    {
+                        acts.push(Act::Speak(i));
+                    }
+                    if ui.button("WAV…").on_hover_text("Use a recording").clicked() {
+                        acts.push(Act::Import(i));
+                    }
+                } else {
+                    ui.add(
+                        DragValue::new(&mut c.lead_beats)
+                            .range(0..=64)
+                            .speed(0.05)
+                            .suffix(" beats before"),
+                    );
+                    let file = c.audio.rsplit('/').next().unwrap_or_default();
+                    let short: String = file.chars().take(18).collect();
+                    ui.label(RichText::new(short).small().color(theme::MUTED))
+                        .on_hover_text(&c.audio);
+                    if ui.small_button("Clear").clicked() {
+                        c.audio.clear();
+                    }
+                }
+            });
+            if ui.button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        song.cues.remove(i);
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Add cue").clicked() {
+            let bar = song.cues.last().map_or(1, |c| (c.bar + 8).min(MAX_BARS));
+            song.cues.push(Cue {
+                bar,
+                ..Cue::default()
+            });
+        }
+        ui.add_space(12.0);
+        ui.label(RichText::new("Voice for Speak").color(theme::MUTED));
+        for v in [Voice::German, Voice::English] {
+            ui.selectable_value(voice, v, v.label());
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tapping_gives_a_tempo() {
+        let (t0, mut taps) = (Instant::now(), Taps::new());
+        let at = |ms| t0 + Duration::from_millis(ms);
+        for (ms, want) in [(0, None), (500, None), (1010, None), (1500, Some(120.0))] {
+            assert_eq!(tap(&mut taps, 0, at(ms)), want);
+        }
+        // Another row or a long pause starts over.
+        assert_eq!(tap(&mut taps, 1, at(2000)), None);
+        assert_eq!(tap(&mut taps, 1, at(9000)), None);
+        assert_eq!(taps.len(), 1);
+    }
+}

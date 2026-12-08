@@ -42,7 +42,41 @@ pub fn parse(text: &str) -> Result<Show, FileError> {
     }
     // Migration steps go here: `if version < 2 { ... }` and so on.
     obj.insert("schema_version".into(), SCHEMA_VERSION.into());
-    serde_json::from_value(doc).map_err(|e| FileError::Parse(e.to_string()))
+    let mut show: Show =
+        serde_json::from_value(doc).map_err(|e| FileError::Parse(e.to_string()))?;
+    show.repair();
+    Ok(show)
+}
+
+/// Copies kept in "Maestro backups" next to the show.
+const BACKUPS: usize = 20;
+
+/// Keep a copy of the file as it is now (when a show is opened).
+pub fn backup(path: &Path) -> std::io::Result<()> {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return Ok(());
+    };
+    let dir = dir.join("Maestro backups");
+    fs::create_dir_all(&dir)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let prefix = format!("{}~", stem.to_string_lossy());
+    fs::copy(path, dir.join(format!("{prefix}{secs:012}.{EXTENSION}")))?;
+    let mut old: Vec<_> = fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+        })
+        .collect();
+    old.sort();
+    let extra = old.len().saturating_sub(BACKUPS);
+    for p in old.drain(..extra) {
+        fs::remove_file(p)?;
+    }
+    Ok(())
 }
 
 pub fn load(path: &Path) -> Result<Show, FileError> {
@@ -97,6 +131,18 @@ mod tests {
         save(&show, &path).unwrap();
         assert_eq!(load(&path).unwrap(), show);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn song_ids_are_repaired() {
+        let s = parse(
+            r#"{"schema_version":1,"songs":[{"id":3},{"id":3},{},{"id":18446744073709551615}]}"#,
+        )
+        .unwrap();
+        let ids: std::collections::HashSet<_> = s.songs.iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(s.songs[0].id, 3);
+        assert!(!ids.contains(&0));
     }
 
     #[test]

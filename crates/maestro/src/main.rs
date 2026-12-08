@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
 fn engine(dir: &std::path::Path) {
     mae_engine::log::init(dir, "engine");
     let mut windows = Vec::new();
-    let result = mae_engine::server::run(dir, |args| {
+    let result = mae_engine::server::run(dir, true, |args| {
         windows.retain_mut(|c: &mut std::process::Child| matches!(c.try_wait(), Ok(None)));
         windows.push(spawn_detached(&std::env::current_exe()?, args)?);
         Ok(())

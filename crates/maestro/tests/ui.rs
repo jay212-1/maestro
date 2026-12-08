@@ -3,6 +3,8 @@
 
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
+use mae_core::ipc::{AudioStatus, Device, Playing, ToEngine};
+use mae_core::show::{Cue, Song, Tempo};
 use maestro::{App, Mode};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -84,9 +86,9 @@ fn edits_are_saved_and_show_mode_locks() {
     h.get_by_label("SHOW").click();
     settle(&mut h);
     assert_eq!(h.state().mode, Mode::Show);
-    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes")
-        .type_text("oops");
-    settle(&mut h);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes")
+        .is_none());
     assert_eq!(h.state().doc.as_ref().unwrap().show.notes, "Doors at seven");
 
     // Leaving asks first.
@@ -119,4 +121,196 @@ fn a_show_that_cannot_be_saved_stays_open() {
     h.state_mut().open(&other);
     let doc = h.state().doc.as_ref().unwrap();
     assert!(doc.dirty && doc.path.ends_with("x/A.maestro"));
+}
+
+/// A show with three songs, the second one playing.
+fn concert(h: &mut Harness<'static, App>, dir: &std::path::Path) {
+    let app = h.state_mut();
+    app.create(&dir.join("Tour.maestro"));
+    let doc = app.doc.as_mut().unwrap();
+    for (i, t) in ["Opening", "Midnight Train", "Finale"].iter().enumerate() {
+        doc.show.songs.push(Song {
+            id: i as u64 + 1,
+            title: t.to_string(),
+            notes: "Capo on 2, wait for the lights".into(),
+            bars: 64,
+            tempo: vec![
+                Tempo::default(),
+                Tempo {
+                    bar: 33,
+                    bpm: 132.5,
+                    beats: 6,
+                    unit: 8,
+                    ramp: false,
+                },
+            ],
+            cues: vec![
+                Cue {
+                    bar: 9,
+                    text: "Verse".into(),
+                    color: "blue".into(),
+                    ..Cue::default()
+                },
+                Cue {
+                    bar: 17,
+                    text: "Chorus".into(),
+                    color: "orange".into(),
+                    audio: "Announcements/Chorus.wav".into(),
+                    ..Cue::default()
+                },
+            ],
+            ..Song::default()
+        });
+    }
+    app.edit = Some(2);
+    app.status.selected = Some(2);
+    app.status.audio = AudioStatus {
+        device: "Test".into(),
+        rate: 48_000,
+        channels: 8,
+        error: None,
+    };
+    app.status.devices.push(Device {
+        name: "Test".into(),
+        channels: 8,
+    });
+    settle(h);
+}
+
+fn sent(h: &mut Harness<'static, App>) -> Vec<ToEngine> {
+    let mut all = std::mem::take(&mut h.state_mut().sent);
+    all.retain(|m| !matches!(m, ToEngine::Load { .. }));
+    all
+}
+
+#[test]
+fn songs_are_edited_and_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    shot(&mut h, "song");
+    h.get_by_label("Delete").click();
+    settle(&mut h);
+    let titles = |h: &Harness<'static, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        let t: Vec<_> = d.show.songs.iter().map(|s| s.title.clone()).collect();
+        t.join(",")
+    };
+    assert_eq!(titles(&h), "Opening,Finale");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    settle(&mut h);
+    assert_eq!(titles(&h), "Opening,Midnight Train,Finale");
+    h.state_mut().edit = Some(3);
+    settle(&mut h);
+    h.get_by_label("Up").click();
+    settle(&mut h);
+    h.get_by_label("Duplicate").click();
+    settle(&mut h);
+    assert_eq!(titles(&h), "Opening,Finale,Finale copy,Midnight Train");
+    h.get_by_label("Add song").click();
+    settle(&mut h);
+    h.get_by_label("Add cue").click();
+    h.get_by_label("Add tempo change").click();
+    settle(&mut h);
+    let d = h.state().doc.as_ref().unwrap();
+    let s = d.show.song(h.state().edit.unwrap()).unwrap();
+    assert_eq!((s.cues.len(), s.tempo.len()), (1, 2));
+
+    h.get_by_label("Audio outputs").click();
+    settle(&mut h);
+    shot(&mut h, "audio");
+    h.get_all_by_label("3").last().unwrap().click();
+    settle(&mut h);
+    let said = sent(&mut h);
+    assert!(
+        matches!(&said[..], [ToEngine::Audio { settings }] if settings.say_out == [0, 1, 2]),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn keys_run_the_show() {
+    use egui::Key;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    sent(&mut h);
+    // Typing a title with a space does not start anything.
+    h.get_by_label("Title").click();
+    settle(&mut h);
+    h.key_press(Key::Space);
+    settle(&mut h);
+    assert!(sent(&mut h).is_empty());
+    h.get_by_label("SHOW").click();
+    settle(&mut h);
+    shot(&mut h, "ready");
+    for k in [Key::ArrowDown, Key::ArrowUp, Key::Space, Key::Escape] {
+        h.key_press(k);
+        settle(&mut h);
+    }
+    h.key_press(Key::Tab);
+    settle(&mut h);
+    h.key_press(Key::Space);
+    settle(&mut h);
+    assert_eq!(
+        sent(&mut h),
+        [
+            ToEngine::Next,
+            ToEngine::Previous,
+            ToEngine::Go,
+            ToEngine::Stop,
+            ToEngine::Go
+        ]
+    );
+    h.get_by_label("GO").click();
+    settle(&mut h);
+    h.get_by_label("STOP").click();
+    settle(&mut h);
+    assert_eq!(sent(&mut h), [ToEngine::Go, ToEngine::Stop]);
+
+    let s = &mut h.state_mut().status;
+    s.selected = Some(3);
+    s.playing = Some(Playing {
+        song: 2,
+        title: "Midnight Train".into(),
+        secs: 33.0,
+        length: 130.0,
+        bar: 16,
+        beat: 3,
+        beats_in_bar: 4,
+        bpm: 120.0,
+        cue: "Verse".into(),
+        next_cue: "Chorus".into(),
+        next_in: 1.0,
+    });
+    settle(&mut h);
+    shot(&mut h, "playing");
+    h.state_mut().status.audio.device.clear();
+    h.state_mut().status.audio.error = Some("\"Test\" is not connected".into());
+    settle(&mut h);
+    shot(&mut h, "no-sound");
+}
+
+#[test]
+fn a_playing_song_keeps_its_show_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    h.state_mut().status.playing = Some(Playing {
+        song: 2,
+        title: String::new(),
+        secs: 0.0,
+        length: 1.0,
+        bar: 1,
+        beat: 1,
+        beats_in_bar: 4,
+        bpm: 120.0,
+        cue: String::new(),
+        next_cue: String::new(),
+        next_in: 0.0,
+    });
+    // `settle` keeps the status: there is no engine in tests.
+    h.state_mut().create(&dir.path().join("Other.maestro"));
+    let doc = h.state().doc.as_ref().unwrap();
+    assert!(doc.path.ends_with("Tour.maestro"));
 }

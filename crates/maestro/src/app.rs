@@ -3,13 +3,21 @@
 use crate::settings::Settings;
 use crate::theme;
 use egui::{Color32, RichText, ViewportCommand};
+use mae_core::ipc::{AudioSettings, Status, ToEngine};
+use mae_core::show::Id;
 use mae_core::{file, Show};
 use mae_engine::link::{EngineState, Link};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// A change is written this long after the last edit.
 const SAVE_AFTER: Duration = Duration::from_millis(800);
+/// An edit reaches the engine this long after it was made.
+const LOAD_AFTER: Duration = Duration::from_millis(200);
+/// Edits closer together than this are undone together.
+const UNDO_STEP: Duration = Duration::from_secs(1);
+const MAX_UNDO: usize = 100;
 const NOTICE: Duration = Duration::from_secs(6);
 
 /// EDIT (prepare) and SHOW (nothing can be changed by accident).
@@ -35,12 +43,32 @@ enum Ask {
     Quit,
 }
 
+/// An announcement that was made: show, song, text, file.
+type Spoken = (PathBuf, Id, String, Result<String, String>);
+
 pub struct App {
     pub settings: Settings,
     pub doc: Option<Doc>,
     pub mode: Mode,
     /// `None` in tests.
     pub link: Option<Link>,
+    /// What the engine said last.
+    pub status: Status,
+    /// Without a link (tests): what would have been sent.
+    pub sent: Vec<ToEngine>,
+    /// The song being edited; none: the show's settings.
+    pub edit: Option<Id>,
+    /// The audio window is open.
+    pub audio: Option<AudioSettings>,
+    pub(crate) ctx: egui::Context,
+    pub(crate) taps: Vec<(usize, Instant)>,
+    pub(crate) speaking: Vec<(Id, String)>,
+    pub(crate) spoken: (mpsc::Sender<Spoken>, mpsc::Receiver<Spoken>),
+    pub(crate) seen_selected: Option<Id>,
+    /// The engine does not have the latest edit yet.
+    load_at: Option<Instant>,
+    undo: Vec<Show>,
+    undo_at: Option<Instant>,
     /// File dialogs (off in tests).
     pub dialogs: bool,
     ask: Option<Ask>,
@@ -57,6 +85,18 @@ impl App {
             doc: None,
             mode: Mode::Edit,
             link: None,
+            status: Status::default(),
+            sent: Vec::new(),
+            edit: None,
+            audio: None,
+            ctx: ctx.clone(),
+            taps: Vec::new(),
+            speaking: Vec::new(),
+            spoken: mpsc::channel(),
+            seen_selected: None,
+            load_at: None,
+            undo: Vec::new(),
+            undo_at: None,
             dialogs: true,
             ask: None,
             closing: false,
@@ -105,7 +145,12 @@ impl App {
             return;
         }
         match file::load(path) {
-            Ok(show) => self.set_doc(show, path.to_path_buf()),
+            Ok(show) => {
+                if let Err(e) = file::backup(path) {
+                    tracing::warn!("backup: {e}");
+                }
+                self.set_doc(show, path.to_path_buf());
+            }
             Err(e) => self.say(
                 format!("Could not open {}: {e}", path.display()),
                 theme::ERROR,
@@ -118,6 +163,10 @@ impl App {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.settings.remember(&path);
         self.mode = Mode::Edit;
+        self.edit = show.songs.first().map(|s| s.id);
+        self.undo.clear();
+        self.undo_at = None;
+        self.load_at = Some(Instant::now());
         self.doc = Some(Doc {
             show,
             path,
@@ -178,7 +227,18 @@ impl App {
 
     /// False (and the show stays open) when it could not be saved.
     fn close_show(&mut self) -> bool {
+        if self.doc.is_some() && self.status.playing.is_some() {
+            self.say("Stop the song first".into(), theme::WARN);
+            return false;
+        }
         let ok = self.save();
+        if ok && self.doc.is_some() {
+            self.load_at = None;
+            self.send(ToEngine::Load {
+                show: Box::default(),
+                dir: PathBuf::new(),
+            });
+        }
         if ok {
             self.doc = None;
             self.mode = Mode::Edit;
@@ -186,7 +246,77 @@ impl App {
         ok
     }
 
-    fn say(&mut self, text: String, color: Color32) {
+    /// To the engine; it gets the latest edits first.
+    pub(crate) fn send(&mut self, m: ToEngine) {
+        if self.load_at.is_some() {
+            self.load_engine();
+        }
+        match &self.link {
+            Some(l) => l.send(m),
+            None => self.sent.push(m),
+        }
+    }
+
+    fn load_engine(&mut self) {
+        self.load_at = None;
+        let Some(d) = &self.doc else { return };
+        let load = ToEngine::Load {
+            show: Box::new(d.show.clone()),
+            dir: d.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        };
+        self.send(load);
+    }
+
+    /// The show was `before` until now.
+    pub(crate) fn edited(&mut self, before: Show) {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.show != before) else {
+            return;
+        };
+        doc.dirty = true;
+        doc.changed = Instant::now();
+        self.load_at.get_or_insert_with(Instant::now);
+        if self.undo_at.is_none_or(|t| t.elapsed() > UNDO_STEP) {
+            self.undo.push(before);
+            if self.undo.len() > MAX_UNDO {
+                self.undo.remove(0);
+            }
+        }
+        self.undo_at = Some(Instant::now());
+    }
+
+    pub fn undo(&mut self) {
+        let (Some(doc), Some(show)) = (&mut self.doc, self.undo.pop()) else {
+            return;
+        };
+        doc.show = show;
+        doc.dirty = true;
+        doc.changed = Instant::now();
+        if self.edit.is_some_and(|id| doc.show.song(id).is_none()) {
+            self.edit = None;
+        }
+        self.undo_at = None;
+        self.load_at = Some(Instant::now());
+    }
+
+    pub(crate) fn connected(&self) -> bool {
+        match &self.link {
+            Some(l) => matches!(l.state(), EngineState::Running { .. }),
+            None => true,
+        }
+    }
+
+    /// Why nothing can be heard.
+    pub(crate) fn silent(&self) -> Option<String> {
+        if !self.connected() {
+            return Some("the engine is not running".into());
+        }
+        let a = &self.status.audio;
+        a.device
+            .is_empty()
+            .then(|| a.error.clone().unwrap_or("no audio device".into()))
+    }
+
+    pub(crate) fn say(&mut self, text: String, color: Color32) {
         if color == theme::ERROR {
             tracing::error!("{text}");
         }
@@ -204,7 +334,27 @@ impl App {
 
     /// Per frame, before drawing.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        if let Some(l) = &self.link {
+            self.status = l.status();
+        }
+        self.take_spoken();
         let editable = self.mode == Mode::Edit;
+        if self.doc.is_some() && self.ask.is_none() {
+            self.keys(ctx);
+        }
+        // A text field undoes its own typing.
+        if editable
+            && ctx.memory(|m| m.focused().is_none())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+        {
+            self.undo();
+        }
+        if let Some(t) = self.load_at {
+            match LOAD_AFTER.checked_sub(t.elapsed()) {
+                Some(d) if !d.is_zero() => ctx.request_repaint_after(d),
+                _ => self.load_engine(),
+            }
+        }
         let cmd = egui::Modifiers::COMMAND;
         let (save, open, new) = ctx.input_mut(|i| {
             (
@@ -265,7 +415,7 @@ impl App {
             }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if self.mode == Mode::Show {
+            if self.mode == Mode::Show || self.status.playing.is_some() {
                 self.ask = Some(Ask::Quit);
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             } else if self.save() {
@@ -281,7 +431,7 @@ impl App {
     pub fn on_exit(&mut self) {
         self.save();
         if let Some(l) = &self.link {
-            if self.closing || self.mode == Mode::Edit {
+            if self.closing || (self.mode == Mode::Edit && self.status.playing.is_none()) {
                 l.quit();
             }
         }
@@ -301,6 +451,20 @@ impl App {
         egui::Panel::bottom("status_bar")
             .frame(bar(5))
             .show(ui, |ui| self.status_bar(ui));
+        let editing = self.mode == Mode::Edit;
+        if self.doc.is_some() {
+            egui::Panel::bottom("transport")
+                .frame(bar(8))
+                .show(ui, |ui| self.transport(ui));
+            egui::Panel::left("setlist")
+                .frame(bar(10))
+                .resizable(false)
+                .exact_size(290.0)
+                .show(ui, |ui| match editing {
+                    true => self.setlist_edit(ui),
+                    false => self.setlist_show(ui),
+                });
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -308,12 +472,17 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(18, 14)),
             )
             .show(ui, |ui| {
-                if self.doc.is_some() {
-                    self.show_page(ui);
-                } else {
+                if self.doc.is_none() {
                     self.start_page(ui);
+                } else if editing {
+                    self.edit_page(ui);
+                } else {
+                    self.show_page(ui);
                 }
             });
+        if editing {
+            self.audio_window(ui.ctx());
+        }
         self.ask_window(ui.ctx());
     }
 
@@ -351,10 +520,23 @@ impl App {
                 if ui.add(b.selected(on)).on_hover_text(hint).clicked() && !on {
                     match m {
                         // Never lock a show whose last edits are not on disk.
-                        Mode::Show if self.save() => self.mode = Mode::Show,
+                        Mode::Show if self.save() => {
+                            self.mode = Mode::Show;
+                            self.audio = None;
+                            self.seen_selected = None;
+                        }
                         Mode::Show => {}
                         Mode::Edit => self.ask = Some(Ask::Edit),
                     }
+                }
+            }
+            if editable {
+                ui.add_space(16.0);
+                if ui.button("Audio outputs").clicked() {
+                    self.audio = match self.audio {
+                        Some(_) => None,
+                        None => Some(self.status.settings.clone()),
+                    };
                 }
             }
         });
@@ -379,31 +561,12 @@ impl App {
             self.say("Saved".into(), theme::OK);
         }
         ui.separator();
+        if item(ui, "Undo", "Cmd/Ctrl+Z") {
+            self.undo();
+        }
+        ui.separator();
         if item(ui, "Close show", "") {
             self.close_show();
-        }
-    }
-
-    fn show_page(&mut self, ui: &mut egui::Ui) {
-        let editable = self.mode == Mode::Edit;
-        let Some(doc) = &mut self.doc else { return };
-        let before = doc.show.clone();
-        ui.add_enabled_ui(editable, |ui| {
-            let l = ui.label("Show name");
-            ui.add(egui::TextEdit::singleline(&mut doc.show.name).desired_width(420.0))
-                .labelled_by(l.id);
-            ui.add_space(8.0);
-            let l = ui.label("Notes");
-            ui.add(
-                egui::TextEdit::multiline(&mut doc.show.notes)
-                    .desired_width(420.0)
-                    .desired_rows(6),
-            )
-            .labelled_by(l.id);
-        });
-        if doc.show != before {
-            doc.dirty = true;
-            doc.changed = Instant::now();
         }
     }
 
@@ -428,6 +591,25 @@ impl App {
                     );
                 }
             }
+            ui.separator();
+            let (text, color) = match self.silent() {
+                Some(e) => (format!("No sound: {e}"), theme::ERROR),
+                None => {
+                    let a = &self.status.audio;
+                    (format!("{}  {} Hz", a.device, a.rate), theme::OK)
+                }
+            };
+            ui.label(RichText::new(text).small().color(color));
+            let w = &self.status.warnings;
+            if !w.is_empty() {
+                ui.separator();
+                let t = match w.len() {
+                    1 => w[0].clone(),
+                    n => format!("{n} warnings"),
+                };
+                ui.label(RichText::new(t).small().color(theme::WARN))
+                    .on_hover_text(w.join("\n"));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(d) = &self.doc {
                     let t = if d.dirty { "Not saved yet" } else { "Saved" };
@@ -444,7 +626,7 @@ impl App {
         let Some(ask) = self.ask else { return };
         let (text, yes) = match ask {
             Ask::Edit => ("Leave show mode?", "Leave show mode"),
-            Ask::Quit => ("Quit Maestro during the show?", "Quit Maestro"),
+            Ask::Quit => ("Quit Maestro?", "Quit Maestro"),
         };
         let mut answer = None;
         let r = egui::Modal::new(egui::Id::unique("ask")).show(ctx, |ui| {
@@ -455,7 +637,11 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Stay in show mode").clicked() {
+                let stay = match self.mode {
+                    Mode::Show => "Stay in show mode",
+                    Mode::Edit => "Cancel",
+                };
+                if ui.button(stay).clicked() {
                     answer = Some(false);
                 }
                 if ui.button(RichText::new(yes).color(theme::ERROR)).clicked() {

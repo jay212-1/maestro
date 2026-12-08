@@ -1,0 +1,21 @@
+[package]
+name = "mae-audio"
+description = "Maestro's click and announcements: score, real-time renderer, output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mae-core.workspace = true
+tracing.workspace = true
+rtrb = "0.3"
+hound = "3.5"
+cpal = "0.15"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+
+[lints]
+workspace = true

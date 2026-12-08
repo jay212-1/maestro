@@ -3,8 +3,8 @@
 | Meilenstein | Stand |
 |---|---|
 | a – Gerüst, Repos, Launcher | fertig (0.1.0, 2026-12-08) |
-| b – Tempo-Map, Click-Engine, Audio-Out, Ansagen | als Nächstes |
-| b2 – Bluetooth-Prototyp, Sync Check | offen |
+| b – Tempo-Map, Click-Engine, Audio-Out, Ansagen | fertig (0.2.0, 2026-12-08) |
+| b2 – Bluetooth-Prototyp, Sync Check | als Nächstes |
 | c – Timecode, Show Master | offen |
 | d – Conductor Screen | offen |
 | e – Handys | offen |
@@ -23,3 +23,18 @@ Offen:
 
 - Cmd+Q im SHOW-Modus schließt das Fenster ohne Rückfrage; die Engine holt es nach etwa 3 s zurück.
 - Linux und Windows sind nicht gebaut und nicht getestet (Cheter).
+
+## b – geprüft auf macOS (Intel)
+
+Gemessen über BlackHole 64ch (48 kHz, 125 BPM), mit `examples/listen`:
+
+- 32 s: alle 67 Abstände exakt 23040 Samples.
+- Engine mitten im Song abgeschossen und sofort neu gestartet: nach 4,3 s geht der Click auf dem alten
+  Raster weiter, 51 Samples (1 ms) daneben. Die Lücke ist fast nur das Öffnen des Geräts (3–4 s auf diesem Mac).
+- Automatisch getestet: keine Speicheranforderung im Audio-Thread, Einstieg mitten im Song, 5 ms Ausblenden bei STOP.
+
+Offen:
+
+- Gerät während der Wiedergabe abziehen: gebaut, mit echter Hardware noch nicht getestet.
+- Click-Klang und Lautstärken hat noch niemand mit Kopfhörern beurteilt.
+- Linux und Windows sind nicht gebaut und nicht getestet (Cheter), auch die Sprachausgabe dort nicht.

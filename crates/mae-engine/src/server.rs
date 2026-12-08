@@ -1,28 +1,34 @@
 //! The engine process: one per user, reached by the window over loopback.
 
-use mae_core::ipc::{RunInfo, ToEngine, ToWindow, RUN_FILE};
+use crate::player::Player;
+use mae_core::ipc::{Device, RunInfo, Status, ToEngine, ToWindow, RUN_FILE};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A status goes out this often.
-pub const STATUS_EVERY: Duration = Duration::from_millis(500);
+pub const STATUS_EVERY: Duration = Duration::from_millis(50);
 /// An engine no window ever connected to ends after this time.
 const ORPHAN: Duration = Duration::from_secs(30);
 /// A vanished window is started again at most this often ...
 const MAX_RESTARTS: usize = 3;
 /// ... within this time.
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
-/// The longest message accepted.
-const MAX_LINE: u64 = 64 * 1024;
+/// The longest message accepted (a whole show).
+const MAX_LINE: u64 = 16 * 1024 * 1024;
+/// The same before the key was checked.
+const MAX_HELLO: u64 = 1024;
+/// The list of devices is made anew this often, while nothing plays.
+const DEVICES_EVERY: Duration = Duration::from_secs(3);
 
-#[derive(Default)]
 struct Shared {
+    player: Mutex<mpsc::Sender<ToEngine>>,
+    status: Arc<Mutex<Status>>,
     quit: AtomicBool,
     /// A window is connected.
     window: AtomicBool,
@@ -33,9 +39,10 @@ struct Shared {
 }
 
 /// Ends when the window quits Maestro. `Ok(false)`: another engine is running.
-/// `restart_window` starts the window with the arguments given.
+/// `audio`: false in tests. `restart_window` starts the window with the arguments given.
 pub fn run(
     config: &Path,
+    audio: bool,
     mut restart_window: impl FnMut(&[OsString]) -> std::io::Result<()>,
 ) -> std::io::Result<bool> {
     std::fs::create_dir_all(config)?;
@@ -61,18 +68,56 @@ pub fn run(
     )?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "engine started");
 
-    let shared = Arc::new(Shared::default());
+    let status = Arc::new(Mutex::new(Status::default()));
+    let devices = Arc::new(Mutex::new(Vec::<Device>::new()));
+    let (tx, commands) = mpsc::channel();
+    let player = Player::new(config, audio, status.clone(), devices.clone());
+    let player = std::thread::Builder::new()
+        .name("mae-player".into())
+        .spawn(move || player.run(&commands))?;
+    if audio {
+        mae_audio::keep_awake();
+        let status = status.clone();
+        std::thread::Builder::new()
+            .name("mae-devices".into())
+            .spawn(move || {
+                let mut all = mae_audio::output::Devices::default();
+                loop {
+                    let playing = {
+                        let s = lock_ok(&status);
+                        s.playing.is_some() && !s.audio.device.is_empty()
+                    };
+                    if !playing {
+                        let found = all.list();
+                        *lock_ok(&devices) = found;
+                    }
+                    std::thread::sleep(DEVICES_EVERY);
+                }
+            })?;
+    }
+    let shared = Arc::new(Shared {
+        player: Mutex::new(tx),
+        status,
+        quit: AtomicBool::new(false),
+        window: AtomicBool::new(false),
+        seen: AtomicBool::new(false),
+        reopen: Mutex::new(Vec::new()),
+    });
     let started = Instant::now();
     let mut restarts: Vec<Instant> = Vec::new();
     let mut gone: Option<Instant> = None;
     let mut gave_up = false;
     while !shared.quit.load(SeqCst) {
+        if player.is_finished() {
+            // It panicked. The window starts a new engine, which goes on.
+            return Err(std::io::Error::other("the player ended"));
+        }
         // Any error (none waiting, a client that left again) is tried again.
         if let Ok((stream, _)) = listener.accept() {
             let (shared, key) = (shared.clone(), key.clone());
             let _ = std::thread::Builder::new()
                 .name("mae-client".into())
-                .spawn(move || client(stream, &key, &shared, started));
+                .spawn(move || client(stream, &key, &shared));
         } else {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -104,6 +149,8 @@ pub fn run(
             gone = Some(Instant::now());
         }
     }
+    let _ = lock_ok(&shared.player).send(ToEngine::Quit);
+    let _ = player.join();
     let _ = std::fs::remove_file(run_file);
     tracing::info!("engine ended");
     Ok(true)
@@ -133,13 +180,13 @@ fn send(mut s: &TcpStream, m: &ToWindow) -> std::io::Result<()> {
     s.write_all(&line)
 }
 
-fn receive(r: &mut impl BufRead) -> Option<ToEngine> {
+fn receive(r: &mut impl BufRead, most: u64) -> Option<ToEngine> {
     let mut line = String::new();
-    r.by_ref().take(MAX_LINE).read_line(&mut line).ok()?;
+    r.by_ref().take(most).read_line(&mut line).ok()?;
     serde_json::from_str(&line).ok()
 }
 
-fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>, started: Instant) {
+fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>) {
     // Accepted sockets inherit non-blocking on some systems.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
@@ -147,7 +194,7 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>, started: Instant) 
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let Ok(read) = stream.try_clone() else { return };
     let mut read = BufReader::new(read);
-    match receive(&mut read) {
+    match receive(&mut read, MAX_HELLO) {
         Some(ToEngine::Hello { key: k }) if k == key => {}
         _ => return,
     }
@@ -167,13 +214,13 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>, started: Instant) 
     );
     let over = Arc::new(AtomicBool::new(false));
     if let Ok(out) = stream.try_clone() {
-        let over = over.clone();
+        let (over, status) = (over.clone(), shared.status.clone());
         let _ = std::thread::Builder::new()
             .name("mae-status".into())
             .spawn(move || {
                 while !over.load(SeqCst) {
-                    let uptime_ms = started.elapsed().as_millis() as u64;
-                    if send(&out, &ToWindow::Status { uptime_ms }).is_err() {
+                    let now = lock_ok(&status).clone();
+                    if send(&out, &ToWindow::Status(Box::new(now))).is_err() {
                         let _ = out.shutdown(std::net::Shutdown::Both);
                         break;
                     }
@@ -181,7 +228,7 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>, started: Instant) 
                 }
             });
     }
-    while let Some(m) = receive(&mut read) {
+    while let Some(m) = receive(&mut read, MAX_LINE) {
         match m {
             ToEngine::Hello { .. } => {}
             ToEngine::Open { path, show_mode } => {
@@ -190,6 +237,9 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>, started: Instant) 
             ToEngine::Quit => {
                 shared.quit.store(true, SeqCst);
                 break;
+            }
+            m => {
+                let _ = lock_ok(&shared.player).send(m);
             }
         }
     }

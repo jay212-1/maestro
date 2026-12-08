@@ -11,6 +11,8 @@ const MAX_RECENT: usize = 10;
 #[serde(default)]
 pub struct Settings {
     pub recent: Vec<PathBuf>,
+    /// Who speaks announcements.
+    pub voice: crate::say::Voice,
 }
 
 /// Where new shows go unless another place is chosen: Documents/Maestro.
@@ -35,6 +37,10 @@ impl Settings {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(MAX_RECENT);
+        self.save();
+    }
+
+    pub fn save(&self) {
         let Some(dir) = config_dir() else { return };
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let _ = mae_core::file::atomic_write(&dir.join("settings.json"), text.as_bytes());
