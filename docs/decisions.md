@@ -11,3 +11,6 @@
 - 2026-12-08: Blueprint-Import über eine erweiterte Austauschdatei.
 - 2026-12-08: Repos `jay212-1/maestro` und `jay212-1/maestro-releases`, öffentlich.
 - 2026-12-08: macOS testet Jan, Linux und Windows testet Cheter.
+- 2026-12-08: Ein Programm `maestro`, das sich mit `--engine` (später auch für NDI) selbst als eigenen Prozess startet, statt drei Programmdateien. Launcher und Installer der Suite gehen von einem Programm pro App aus.
+- 2026-12-08: MSRV 1.89 (Suite: 1.85) wegen `File::try_lock`: Die Sperre sorgt für genau eine Engine und verschwindet auch nach einem Absturz.
+- 2026-12-08: Ein verschwundenes Fenster startet die Engine höchstens 3-mal pro Minute neu. Eine stumme Engine wird nur gemeldet, nicht beendet: Ihr Click läuft womöglich noch.

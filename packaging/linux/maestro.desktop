@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Maestro
+Comment=Click, cues and conductor screen for live shows
+Exec=maestro %f
+Icon=maestro
+Terminal=false
+Categories=AudioVideo;Audio;

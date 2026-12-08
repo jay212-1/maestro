@@ -1,6 +1,6 @@
 # Maestro – Spezifikation, Architektur und Meilensteine
 
-Stand: 2026-12-08. **Entwurf, wartet auf Jans Freigabe.** Es gibt noch keinen Code.
+Stand: 2026-12-08. **Von Jan freigegeben.** Stand der Umsetzung: `FORTSCHRITT.md`.
 
 ## 1. Was Maestro macht
 
@@ -131,7 +131,7 @@ Startzeitpunkt) auf die Platte, außerhalb des Audio-Threads.
 | `mae-audio` | Click- und Ansagen-Mixer, nach dem Vorbild von `sm-audio` |
 | `mae-net` | Webserver, Uhren-Sync, Handy-Seite, HTTP- und OSC-Trigger |
 | `mae-view` | zeichnet den Conductor Screen (für HDMI und NDI) |
-| `maestro-engine`, `maestro`, `maestro-ndi` | die drei Programme |
+| `mae-engine`, `maestro` | Engine und Fenster; ein Programm, das je nach Aufruf Engine, Fenster oder NDI ist |
 | `sm-timecode`, `sm-rtpmidi`, `sm-mdns` | Kopien aus Show Master, wie in Lantern |
 
 Ports: Web und Trigger TCP 7480, OSC UDP 7481.

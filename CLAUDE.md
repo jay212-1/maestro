@@ -1,0 +1,41 @@
+# Maestro – notes for Claude Code
+
+Click, cues, announcements and conductor screen of the Showtime Suite. Rust workspace, built like the
+other suite apps (Pulse, Show Master). **A crash or a click out of sync is a showstopper:** fewer
+features, but reliable ones. The approved plan is `docs/PLAN.md`.
+
+## Git workflow
+
+- **Work directly on `main`.** No feature branches, no pull requests.
+- **Before you start and before every push:** `git pull --rebase`, then build and test, then push.
+- Never force-push `main`, never rewrite pushed history, never delete or move tags.
+
+## Version and changelog with every change
+
+- Every change raises the version in the root `Cargo.toml` (`[workspace.package] version`), then
+  `cargo update -w` so `Cargo.lock` follows. Small changes: patch step; a new milestone: minor step.
+- Add a `## x.y.z` section at the top of `CHANGELOG.md` (English).
+- New decisions go into `docs/decisions.md` (German, one line each).
+- After each milestone: update `docs/FORTSCHRITT.md`.
+
+## Releases
+
+Released files go to **`jay212-1/maestro-releases`** (only downloads and a README, never develop
+there). No release without Jan's go-ahead.
+
+## Layout
+
+- `crates/mae-core` – pure: the show and its file (`file.rs`: JSON, `schema_version`, atomic save),
+  messages between window and engine (`ipc.rs`), `MAESTRO_CONFIG_DIR` (`paths.rs`).
+- `crates/mae-engine` – `server.rs` (the engine process, restarts a vanished window), `link.rs` (the
+  window's side, restarts a vanished engine), `log.rs`.
+- `crates/maestro` – the one program: the egui window, or with `--engine` the engine. `theme.rs` has
+  the suite colours; `open_files*.rs` are copies from Pulse.
+- One program for all processes: launcher and installers handle one program per app.
+- `scripts/setup.sh` and `scripts/ui.sh` are identical copies of the files in the other suite
+  apps – change all of them together.
+
+## Build and test
+
+See README. No `unwrap()` / `expect()` / `panic!` outside tests. UI texts are English, only glyphs of
+egui's default fonts. Tests never touch the real settings or the real Documents folder.

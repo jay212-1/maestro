@@ -1,0 +1,9 @@
+//! Maestro's core: the show and its file, and the messages between the
+//! window and the engine. No devices, no threads, no window.
+
+pub mod file;
+pub mod ipc;
+pub mod paths;
+pub mod show;
+
+pub use show::Show;

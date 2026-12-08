@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="#14171c"/>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="none" stroke="#2a2f38" stroke-width="8"/>
+  <!-- Metronome -->
+  <path d="M 420 236 H 604 L 748 788 H 276 Z" fill="#f97316" fill-opacity="0.14" stroke="#f97316" stroke-width="34" stroke-linejoin="round"/>
+  <path d="M 316 640 H 708" stroke="#f97316" stroke-width="34"/>
+  <!-- The arm -->
+  <path d="M 512 640 L 730 270" stroke="#14171c" stroke-width="66" stroke-linecap="round"/>
+  <path d="M 512 640 L 730 270" stroke="#fff3e8" stroke-width="30" stroke-linecap="round"/>
+  <circle cx="654" cy="399" r="46" fill="#fff3e8"/>
+</svg>

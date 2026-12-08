@@ -1,0 +1,117 @@
+//! The show file (`.maestro`): JSON with a schema version, migrated step by
+//! step on load and written atomically (a crash never leaves half a file).
+
+use crate::show::{Show, SCHEMA_VERSION};
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+pub const EXTENSION: &str = "maestro";
+
+#[derive(Debug, thiserror::Error)]
+pub enum FileError {
+    #[error("{path}: {source}")]
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("not a Maestro show: {0}")]
+    Parse(String),
+    #[error("this show was made by a newer Maestro (schema {0}); please update Maestro")]
+    TooNew(u64),
+}
+
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> FileError + '_ {
+    move |source| FileError::Io {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+pub fn parse(text: &str) -> Result<Show, FileError> {
+    let mut doc: Value = serde_json::from_str(text).map_err(|e| FileError::Parse(e.to_string()))?;
+    let Some(obj) = doc.as_object_mut() else {
+        return Err(FileError::Parse("expected a JSON object".into()));
+    };
+    let Some(version) = obj.get("schema_version").and_then(Value::as_u64) else {
+        return Err(FileError::Parse("no schema_version".into()));
+    };
+    if version > u64::from(SCHEMA_VERSION) {
+        return Err(FileError::TooNew(version));
+    }
+    // Migration steps go here: `if version < 2 { ... }` and so on.
+    obj.insert("schema_version".into(), SCHEMA_VERSION.into());
+    serde_json::from_value(doc).map_err(|e| FileError::Parse(e.to_string()))
+}
+
+pub fn load(path: &Path) -> Result<Show, FileError> {
+    parse(&fs::read_to_string(path).map_err(io_err(path))?)
+}
+
+pub fn save(show: &Show, path: &Path) -> Result<(), FileError> {
+    let text = serde_json::to_string_pretty(show).map_err(|e| FileError::Parse(e.to_string()))?;
+    atomic_write(path, text.as_bytes())
+}
+
+/// Write to a temporary file next to `path`, sync, then rename over it.
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), FileError> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(io_err(dir))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("show");
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(path)(e));
+    }
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Gala.maestro");
+        let show = Show {
+            name: "Gala".into(),
+            ..Show::default()
+        };
+        save(&show, &path).unwrap();
+        save(&show, &path).unwrap();
+        assert_eq!(load(&path).unwrap(), show);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn refuses_newer_and_foreign_files() {
+        assert!(matches!(
+            parse(r#"{"schema_version": 99}"#),
+            Err(FileError::TooNew(99))
+        ));
+        // Must not wrap around to a small number.
+        assert!(matches!(
+            parse(r#"{"schema_version": 4294967297}"#),
+            Err(FileError::TooNew(_))
+        ));
+        for bad in ["", "[]", "{}", r#"{"name": 3, "schema_version": 1}"#] {
+            assert!(matches!(parse(bad), Err(FileError::Parse(_))), "{bad}");
+        }
+    }
+}
