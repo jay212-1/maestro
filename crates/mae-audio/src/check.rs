@@ -55,6 +55,11 @@ pub fn summary(hits: &[Hit]) -> Summary {
     s.median = ms[ms.len() / 2];
     let off = sorted(ms.iter().map(|m| (m - s.median).abs()).collect());
     s.spread = off[(off.len() - 1) * 95 / 100];
+    // One click far off says nothing about drift.
+    let got: Vec<_> = got
+        .into_iter()
+        .filter(|g| (g.1 - s.median).abs() <= s.spread * 3.0 + 5.0)
+        .collect();
     let n = got.len() as f64;
     let (x, y) = got
         .iter()
@@ -332,5 +337,15 @@ mod tests {
         let f = run(|_| None, 4);
         assert_eq!((summary(&f.hits).heard, f.hits.len()), (0, 4));
         assert_eq!(summary(&[]), Summary::default());
+    }
+
+    #[test]
+    fn one_wrong_click_is_no_drift() {
+        let hit = |i: u32| Hit {
+            secs: f64::from(i),
+            ms: Some(if i == 90 { -15.0 } else { 119.0 }),
+        };
+        let hits: Vec<_> = (0..100).map(hit).collect();
+        assert!(summary(&hits).drift_per_min.abs() < 1e-6);
     }
 }

@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "mae-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cpal",
  "hound",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "mae-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "serde",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "mae-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "getrandom 0.3.4",
  "mae-audio",
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "mae-net"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "maestro"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "eframe",

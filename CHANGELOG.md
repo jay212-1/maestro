@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Sync Check: a single click far off no longer shows up as drift.
+
 ## 0.3.0
 
 - Phones (prototype): phones in the same network scan a QR code and play the click through their

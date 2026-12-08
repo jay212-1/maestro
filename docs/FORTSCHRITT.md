@@ -43,11 +43,14 @@ Offen:
 
 - 20 simulierte Handys bekommen Song, Start und Stop.
 - Seite im Browser auf demselben Rechner: Uhr auf ±0,3 ms (eigene Schätzung der Seite, kein WLAN).
+- Browser-Click gegen Engine-Click über BlackHole 2ch, 90 s: 118 Clicks, 95 % innerhalb ±0,8 ms, Grundversatz 69 ms.
 - Sync Check findet Versatz, Streuung und Drift in künstlichen Aufnahmen.
 - macOS-Audiodienst hing: Song lief in der Engine stumm weiter, die Seite blieb verbunden und meldete „Sound was stopped“.
 
 Offen:
 
-- **Noch kein hörbarer Click eines Handys gemessen**: Der Audiodienst des Macs (coreaudiod) hing beim Test.
+- **Noch kein echtes Handy gemessen.**
+- Ein Ausreißer (134 ms) in der Browser-Messung, Ursache unklar. Über BlackHole 2ch läuft auch jeder andere Ton des Macs.
+- Der macOS-Audiodienst (coreaudiod) hing beim Testen einige Minuten systemweit, auch ohne Maestro; Ursache unklar.
 - Hängt der Audiodienst länger, bleibt bei jedem neuen Versuch (alle 22 s) ein wartender Thread zurück.
 - Der 10-Minuten-Lauf aus b wurde abgebrochen und ist nachzuholen.
