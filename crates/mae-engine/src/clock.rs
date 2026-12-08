@@ -25,7 +25,7 @@ impl ClockMap {
     }
 
     pub fn observe(&mut self, clock: u64, now: Instant) {
-        if self.last == Some(clock) {
+        if self.last == Some(clock) || now < self.base {
             return;
         }
         self.last = Some(clock);

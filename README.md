@@ -3,8 +3,8 @@
 Click, cues and conductor screen for live shows, part of the Showtime Suite. Written in Rust (egui),
 for macOS, Windows and Linux.
 
-**Status: 0.2, in progress.** Songs with tempo maps, click, cues and announcements work. Timecode,
-conductor screen and phones are still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
+**Status: 0.3, in progress.** Songs with tempo maps, click, cues and announcements work, and the click on
+phones as a prototype (TCP port 7480). Timecode and conductor screen are still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
 
 ## Install
 

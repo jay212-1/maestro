@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 mae-core.workspace = true
 mae-engine.workspace = true
+mae-audio.workspace = true
+qrcodegen = "1.8"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit"] }
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -24,7 +26,6 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["objc2-core-services", "NSAppleEventManager", "NSAppleEventDescriptor", "NSString", "NSURL", "NSObject"] }
 
 [dev-dependencies]
-mae-audio.workspace = true
 egui_kittest = { version = "0.37", features = ["eframe", "wgpu"] }
 tempfile = "3"
 

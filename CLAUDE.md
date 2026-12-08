@@ -30,6 +30,7 @@ there). No release without Jan's go-ahead.
   `MAESTRO_CONFIG_DIR` (`paths.rs`).
 - `crates/mae-audio` – the click: `score.rs` (a song as sample positions), `render.rs` (the audio
   thread: no allocation, no locks), `output.rs` (the device, or a silent clock).
+- `crates/mae-net` – the click on phones: web server, and the page (`phone.html`).
 - `crates/mae-engine` – `player.rs` (the transport, a thread of its own), `server.rs` (the engine process, restarts a vanished window), `link.rs` (the
   window's side, restarts a vanished engine), `log.rs`.
 - `crates/maestro` – the one program: the egui window, or with `--engine` the engine. `app_edit.rs`,

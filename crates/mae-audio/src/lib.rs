@@ -5,6 +5,7 @@
 //! audio thread only copies sounds to their places; it never allocates,
 //! frees, locks or waits (`tests/rt_no_alloc.rs`).
 
+pub mod check;
 pub mod output;
 pub mod render;
 pub mod score;

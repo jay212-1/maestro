@@ -71,7 +71,13 @@ pub fn run(
     let status = Arc::new(Mutex::new(Status::default()));
     let devices = Arc::new(Mutex::new(Vec::<Device>::new()));
     let (tx, commands) = mpsc::channel();
-    let player = Player::new(config, audio, status.clone(), devices.clone());
+    let net = match audio {
+        true => mae_net::Net::start(mae_net::PORT)
+            .map_err(|e| tracing::error!("phones: {e}"))
+            .ok(),
+        false => None,
+    };
+    let player = Player::new(config, audio, net.clone(), status.clone(), devices.clone());
     let player = std::thread::Builder::new()
         .name("mae-player".into())
         .spawn(move || player.run(&commands))?;
@@ -83,6 +89,8 @@ pub fn run(
             .spawn(move || {
                 let mut all = mae_audio::output::Devices::default();
                 loop {
+                    let urls = net.as_ref().map(|n| n.urls()).unwrap_or_default();
+                    lock_ok(&status).phones.urls = urls;
                     let playing = {
                         let s = lock_ok(&status);
                         s.playing.is_some() && !s.audio.device.is_empty()

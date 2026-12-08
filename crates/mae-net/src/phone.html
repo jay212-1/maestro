@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Maestro</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #0c0e11; color: #e8ebef;
+    font: 17px system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
+  main { max-width: 520px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 18px 40px; }
+  h1 { color: #f97316; font-size: 22px; margin: 4px 0 12px; }
+  button, input, select { font: inherit; color: inherit; background: #262a34; border: 0;
+    border-radius: 10px; padding: 12px 14px; }
+  input[type=text], select { width: 100%; -webkit-user-select: text; user-select: text; }
+  input[type=range] { width: 100%; padding: 0; height: 40px; accent-color: #f97316; }
+  label { display: block; color: #8c92a0; margin: 16px 0 4px; }
+  .row { display: flex; gap: 8px; } .row button { flex: 1; padding: 14px 0; }
+  .big { width: 100%; background: #f97316; color: #210e02; font-weight: 700; font-size: 22px; padding: 22px; }
+  #title { font-size: 30px; font-weight: 700; min-height: 40px; overflow-wrap: anywhere; }
+  #dot { display: inline-block; width: 22px; height: 22px; border-radius: 50%; background: #2c303a; vertical-align: -4px; }
+  .bar { border-radius: 10px; padding: 10px 14px; margin: 10px 0; background: #181b22; }
+  .ok { color: #22c55e; } .warn { color: #facc15; } .bad { background: #ef4444; color: #fff; font-weight: 700; }
+  .small { color: #8c92a0; font-size: 14px; line-height: 1.45; }
+  #dark { position: fixed; inset: 0; background: #000; color: #333; display: none; touch-action: none;
+    align-items: center; justify-content: center; text-align: center; }
+  #dark.bad { background: #7f1d1d; color: #fff; }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <h1>Maestro</h1>
+  <section id="start">
+    <label for="name">Your name</label>
+    <input type="text" id="name" maxlength="40" autocomplete="off">
+    <p><button class="big" id="go">Start</button></p>
+    <div class="small">
+      <p>Before the show:</p>
+      <ul>
+        <li>Connect your headphones.</li>
+        <li>Keep the screen on: set auto-lock to Never. A locked phone is silent.</li>
+        <li>Turn on airplane mode, then Wi-Fi and Bluetooth again. A call would stop the click.</li>
+      </ul>
+    </div>
+  </section>
+  <section id="run" hidden>
+    <div class="bar" id="state">Connecting…</div>
+    <div class="bar bad" id="tap" hidden>The sound was stopped. Tap here.</div>
+    <div id="title"></div>
+    <p><span id="dot"></span></p>
+    <p><button class="big" id="lock">Dark screen</button></p>
+    <label for="vol">Volume</label>
+    <input type="range" id="vol" min="0" max="100" value="80">
+    <label for="phones">Headphones</label>
+    <select id="phones">
+      <option>Cable</option><option>Bluetooth 1</option><option>Bluetooth 2</option><option>Bluetooth 3</option>
+    </select>
+    <label>Play earlier by <b id="ms"></b></label>
+    <input type="range" id="delay" min="-50" max="600" step="1">
+    <div class="row">
+      <button data-d="-25">-25</button><button data-d="-5">-5</button>
+      <button data-d="5">+5</button><button data-d="25">+25</button>
+    </div>
+    <p class="small">Listen to the click from a loudspeaker and from your headphones. If the headphones
+      are late, play earlier, until both are one.</p>
+    <p class="small" id="info"></p>
+  </section>
+</main>
+<div id="dark"><span>Hold to unlock</span></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+const AHEAD = 3;       // seconds of clicks handed to the audio system
+const SYNCED = 6;      // answers until the clock is trusted
+let id = store.get("id", "");
+if (!id) store.set("id", id = Math.random().toString(36).slice(2) + Date.now().toString(36));
+
+// ---------------------------------------------------------------- the time
+// Server time = own time + offset. Only answers that came back fast count;
+// a straight line through them follows clocks that run at different speeds.
+let pts = [], model = null, quality = null;
+
+function pong(m) {
+  const now = performance.now(), l = (now + m.c) / 2;
+  pts.push({ l, o: m.s - l, r: now - m.c });
+  while (pts.length && pts[0].l < now - 90000) pts.shift();
+  if (pts.length < SYNCED) return;
+  const fastest = Math.min(...pts.map(p => p.r));
+  const good = pts.filter(p => p.r <= fastest + 3);
+  const n = good.length;
+  const l0 = good.reduce((s, p) => s + p.l, 0) / n;
+  const o0 = good.reduce((s, p) => s + p.o, 0) / n;
+  let k = 0;
+  if (n >= 15 && good[n - 1].l - good[0].l > 20000) {
+    const a = good.reduce((s, p) => s + (p.l - l0) * (p.o - o0), 0);
+    const b = good.reduce((s, p) => s + (p.l - l0) ** 2, 0);
+    k = Math.max(-3e-4, Math.min(3e-4, a / b));
+  }
+  model = { l0, o0, k };
+  const off = good.map(p => Math.abs(p.o - o0 - k * (p.l - l0))).sort((a, b) => a - b);
+  quality = off[Math.floor((n - 1) * 0.95)] + fastest / 2;
+  if (waiting) { const w = waiting; waiting = null; at(w); }
+}
+const toLocal = s => model.l0 + (s - model.l0 - model.o0) / (1 + model.k);
+
+// --------------------------------------------------------------- the sound
+let ctx = null, master = null, skew = [], songs = {};
+let cur = null;        // what plays: { song, start, next }
+let live = [];         // clicks handed to the audio system
+let lastTime = -1, stuck = true;   // some systems say "running" while nothing comes out
+let missed = 0, buffers = {};
+
+// Own time minus audio time, in seconds. The audio clock is read in steps:
+// the smallest difference is the freshest reading.
+function measure() {
+  const now = performance.now();
+  for (let i = 0; i < 3; i++) skew.push({ at: now, d: performance.now() / 1000 - ctx.currentTime });
+  while (skew.length && skew[0].at < now - 5000) skew.shift();
+}
+const audioLag = () => Math.min(...skew.map(s => s.d));
+
+async function load(sound) {
+  for (let n = 0; n < 3; n++) {
+    const key = sound + n;
+    if (buffers[key]) continue;
+    try {
+      const r = await fetch("/click/" + sound + "/" + n);
+      buffers[key] = await ctx.decodeAudioData(await r.arrayBuffer());
+    } catch { setTimeout(() => load(sound), 1000); return; }
+  }
+}
+
+function begin() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "playback" });
+  master = ctx.createGain();
+  master.connect(ctx.destination);
+  volume();
+  // iPhones: not silenced by the mute switch.
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+  const silent = new Audio(silence());
+  silent.loop = true;
+  silent.setAttribute("playsinline", "");
+  silent.play().catch(() => {});
+  // Never quite silent: Bluetooth headphones must not fall asleep.
+  const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), x = noise.getChannelData(0);
+  for (let i = 0; i < x.length; i++) x[i] = (Math.random() - 0.5) * 2e-4;
+  const src = ctx.createBufferSource();
+  src.buffer = noise; src.loop = true;
+  src.connect(ctx.destination); src.start();
+  ctx.onstatechange = () => { skew = []; replan(); };
+  ctx.resume();
+  for (const s of ["beep", "wood", "tick"]) load(s);
+}
+
+function silence() {
+  const n = 8000, v = new DataView(new ArrayBuffer(44 + n));
+  const s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, "RIFF"); v.setUint32(4, 36 + n, true); s(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true);
+  v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  s(36, "data"); v.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+  return URL.createObjectURL(new Blob([v], { type: "audio/wav" }));
+}
+
+function cancel() {
+  for (const s of live) { try { s.stop(); } catch {} }
+  live = [];
+}
+
+function replan() {
+  cancel();
+  if (cur) cur.next = -1;
+}
+
+// When a click has to leave, on the audio clock.
+const when = ms => toLocal(cur.start + ms) / 1000 - audioLag() - delay / 1000;
+
+function plan() {
+  if (!ctx) return;
+  measure();
+  if (!cur || !model || ctx.state !== "running") return;
+  const c = cur.song.clicks, now = ctx.currentTime;
+  if (cur.next < 0) {   // new, or moved: from here on
+    let a = 0, b = c.length;
+    while (a < b) { const m = (a + b) >> 1; if (when(c[m][0]) < now + 0.005) a = m + 1; else b = m; }
+    cur.next = a;
+  }
+  for (; cur.next < c.length; cur.next++) {
+    const [ms, kind] = c[cur.next], t = when(ms);
+    if (t > now + AHEAD) break;
+    const buffer = buffers[cur.song.sound + kind];
+    if (t < now || !buffer) { missed++; continue; }
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = buffer;
+    g.gain.value = cur.song.gains[kind];
+    src.connect(g); g.connect(master);
+    src.start(t);
+    live.push(src);
+    src.onended = () => { live = live.filter(s => s !== src); g.disconnect(); };
+  }
+}
+
+let waiting = null, epoch = null;
+
+// Where the song is (or that nothing plays).
+function at(m) {
+  if (m.key === null) { cancel(); cur = null; waiting = null; }
+  else if (!model || pts.length < SYNCED) { waiting = m; return; }
+  else if (!cur || cur.key !== m.key) {
+    const song = songs[m.key];
+    if (!song) return;
+    cancel();
+    cur = { key: m.key, song, start: m.start, next: -1 };
+  } else {
+    const moved = Math.abs(cur.start - m.start);
+    cur.start = m.start;
+    if (moved > 5) replan();
+  }
+  plan();
+  $("title").textContent = cur ? cur.song.title || "Untitled song" : "";
+}
+
+// ---------------------------------------------------------- the connection
+let ws = null, heard = 0, burst = 0;
+
+function connect() {
+  heard = performance.now();
+  const s = ws = new WebSocket("ws://" + location.host + "/ws");
+  s.onopen = () => {
+    heard = performance.now();
+    s.send(JSON.stringify({ t: "hi", id }));
+    burst = 12;
+  };
+  s.onmessage = e => {
+    if (s !== ws) return;
+    heard = performance.now();
+    const m = JSON.parse(e.data);
+    if (m.t === "pong") pong(m);
+    else if (m.t === "welcome") {
+      // Another clock: until it is known, the song goes on by the old one.
+      if (m.epoch !== epoch) { epoch = m.epoch; pts = []; waiting = null; }
+    }
+    else if (m.t === "song") songs = { [m.key]: m, ...(cur ? { [cur.key]: cur.song } : {}) };
+    else if (m.t === "at") at(m);
+  };
+  s.onclose = () => { if (s === ws) { ws = null; setTimeout(() => ws || connect(), 1000); } };
+}
+
+const ping = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: "ping", c: performance.now() })); };
+
+setInterval(() => { plan(); if (burst > 0) { burst--; ping(); } }, 100);
+setInterval(() => {
+  if (!ctx) return;
+  stuck = ctx.currentTime === lastTime;
+  lastTime = ctx.currentTime;
+  ping();
+  if (ws && performance.now() - heard > 4000) { const s = ws; ws = null; s.close(); connect(); }
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({
+    t: "report", name: $("name").value, headphones: $("phones").value, delay,
+    sync: pts.length < SYNCED ? null : quality, audio: document.hidden ? "hidden" : sound() ? "running" : "silent", missed,
+  }));
+  look();
+}, 1000);
+
+// ------------------------------------------------------------------ the page
+let delay = 0;
+const online = () => ws && ws.readyState === 1 && performance.now() - heard < 4000;
+
+const sound = () => ctx.state === "running" && !stuck;
+
+function look() {
+  const on = online(), playing = sound();
+  const s = $("state");
+  s.className = "bar " + (!on ? "bad" : pts.length < SYNCED ? "warn" : "ok");
+  s.textContent = !on ? "No connection" + (cur ? ". The click goes on by itself." : "")
+    : pts.length < SYNCED ? "Finding the time…" : "Connected, time ±" + quality.toFixed(1) + " ms";
+  $("tap").hidden = playing;
+  $("dark").classList.toggle("bad", !on || !playing);
+  $("dark").firstChild.textContent = !playing ? "The sound was stopped. Hold to unlock."
+    : !on ? "No connection" : "Hold to unlock";
+  const lat = ctx.outputLatency;
+  $("info").textContent = "Missed clicks: " + missed +
+    (lat ? ". The browser reports " + Math.round(lat * 1000) + " ms of delay." : "");
+}
+
+function flash() {
+  if (cur && model) {
+    const s = performance.now();
+    const c = cur.song.clicks;
+    let a = 0, b = c.length;
+    while (a < b) { const m = (a + b) >> 1; if (toLocal(cur.start + c[m][0]) <= s) a = m + 1; else b = m; }
+    const hit = a > 0 && s - toLocal(cur.start + c[a - 1][0]) < 90 ? c[a - 1][1] : 2;
+    $("dot").style.background = hit === 0 ? "#f97316" : hit === 1 ? "#e8ebef" : "#2c303a";
+  } else $("dot").style.background = "#2c303a";
+  requestAnimationFrame(flash);
+}
+
+function volume() {
+  store.set("volume", $("vol").value);
+  if (master) master.gain.value = ($("vol").value / 100) ** 2;
+}
+
+function setDelay(v) {
+  delay = Math.max(-50, Math.min(600, Math.round(v) || 0));
+  store.set("delay " + $("phones").value, delay);
+  $("delay").value = delay;
+  $("ms").textContent = delay + " ms";
+  replan();
+}
+
+$("name").value = store.get("name", "");
+$("vol").value = store.get("volume", 80);
+$("phones").value = store.get("phones", "Cable");
+if (!$("phones").value) $("phones").value = "Cable";
+setDelay(+store.get("delay " + $("phones").value, 0));
+$("vol").oninput = volume;
+$("delay").oninput = () => setDelay(+$("delay").value);
+$("phones").onchange = () => {
+  store.set("phones", $("phones").value);
+  setDelay(+store.get("delay " + $("phones").value, $("phones").value === "Cable" ? 0 : 180));
+};
+for (const b of document.querySelectorAll("[data-d]")) b.onclick = () => setDelay(delay + +b.dataset.d);
+$("go").onclick = () => {
+  store.set("name", $("name").value);
+  begin();
+  connect();
+  $("start").hidden = true;
+  $("run").hidden = false;
+  requestAnimationFrame(flash);
+};
+$("tap").onclick = async () => { await ctx.suspend(); ctx.resume(); };
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && ctx) { ctx.resume(); pts = []; waiting = null; burst = 12; skew = []; replan(); }
+});
+
+let hold = 0;
+$("lock").onclick = () => { $("dark").style.display = "flex"; };
+$("dark").addEventListener("pointerdown", e => {
+  e.preventDefault();
+  ctx.resume();
+  hold = setTimeout(() => { $("dark").style.display = "none"; }, 1200);
+});
+for (const t of ["pointerup", "pointercancel", "pointerleave"])
+  $("dark").addEventListener(t, () => clearTimeout(hold));
+addEventListener("touchmove", e => { if ($("dark").style.display === "flex") e.preventDefault(); }, { passive: false });
+</script>
+</html>

@@ -6,9 +6,10 @@ use mae_audio::output::Output;
 use mae_audio::score::Score;
 use mae_audio::{gain, sound};
 use mae_core::file::atomic_write;
-use mae_core::ipc::{AudioSettings, AudioStatus, Device, Playing, Status, ToEngine};
+use mae_core::ipc::{AudioSettings, AudioStatus, Device, Phones, Playing, Status, ToEngine};
 use mae_core::show::{Click, Id, Show, Song};
 use mae_core::tempo::Timeline;
+use mae_net::Net;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,8 @@ struct Play {
     time: Timeline,
     score: Arc<Score>,
     rate: u32,
+    /// For the phones: new at every start.
+    key: u64,
     /// The first click, on the output's clock and on the computer's.
     start: i64,
     start_at: Instant,
@@ -60,6 +63,8 @@ pub struct Player {
     config: PathBuf,
     /// False: never open a device (tests).
     audio: bool,
+    net: Option<Net>,
+    starts: u64,
     status: Arc<Mutex<Status>>,
     devices: Arc<Mutex<Vec<Device>>>,
     settings: AudioSettings,
@@ -103,6 +108,7 @@ impl Player {
     pub fn new(
         config: &Path,
         audio: bool,
+        net: Option<Net>,
         status: Arc<Mutex<Status>>,
         devices: Arc<Mutex<Vec<Device>>>,
     ) -> Player {
@@ -114,6 +120,8 @@ impl Player {
             settings: read(&config.join(AUDIO_FILE)).unwrap_or_default(),
             config: config.to_path_buf(),
             audio,
+            net,
+            starts: 0,
             status,
             devices,
             show: Show::default(),
@@ -263,7 +271,9 @@ impl Player {
         let rate = self.out.as_ref()?.rate;
         let time = Timeline::new(&song);
         let score = self.score(&song, &time, self.show.click, &self.dir.clone(), rate);
+        self.starts += 1;
         Some(Play {
+            key: self.starts,
             click: self.show.click,
             dir: self.dir.clone(),
             song,
@@ -356,7 +366,9 @@ impl Player {
             if clock != self.clock {
                 self.clock = clock;
                 self.moved = now;
-                self.map.observe(clock, now);
+                if let Some((sample, at)) = out.controller.heard() {
+                    self.map.observe(sample, at);
+                }
             }
             lost = out.failed();
         }
@@ -385,6 +397,10 @@ impl Player {
                 p.start = self.map.sample_at(p.start_at);
                 out.controller.play(p.score.clone(), p.start);
             }
+        }
+        if let (Some(p), None) = (&mut self.playing, self.rejoin) {
+            // The output's clock counts, not the computer's.
+            p.start_at = self.map.instant_of(p.start);
         }
         let over = self.playing.as_ref().is_some_and(|p| {
             self.rejoin.is_none()
@@ -495,7 +511,9 @@ impl Player {
         self.moved = now;
         self.clock = clock;
         self.map = ClockMap::new(rate, now);
-        self.map.observe(clock, now);
+        if let Some((sample, at)) = self.out.as_ref().and_then(|o| o.controller.heard()) {
+            self.map.observe(sample, at);
+        }
         self.set_buses();
         self.check();
         if let Some(mut p) = self.playing.take() {
@@ -518,6 +536,17 @@ impl Player {
     }
 
     fn publish(&self) {
+        let mut phones = Phones::default();
+        if let Some(net) = &self.net {
+            phones = net.phones();
+            phones.urls = lock(&self.status).phones.urls.clone();
+            match &self.playing {
+                // After a crash: the phones go on until it is clear how.
+                None if self.resume.is_some() => {}
+                None => net.silence(),
+                Some(p) => net.play(p.key, p.start_at, || (&p.song.title, &p.time, &p.click)),
+            }
+        }
         let playing = self.playing.as_ref().map(|p| {
             let secs = Self::secs(p, &self.map);
             let beat = p.time.beat_at(secs).or(p.time.beats.first());
@@ -558,6 +587,7 @@ impl Player {
             selected: self.selected,
             playing,
             warnings: self.warnings.clone(),
+            phones,
         };
     }
 }

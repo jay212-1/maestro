@@ -314,3 +314,30 @@ fn a_playing_song_keeps_its_show_open() {
     let doc = h.state().doc.as_ref().unwrap();
     assert!(doc.path.ends_with("Tour.maestro"));
 }
+
+#[test]
+fn phones_and_sync_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    let p = &mut h.state_mut().status.phones;
+    p.urls = vec!["http://192.168.1.20:7480".into()];
+    for (name, audio, connections) in [("Eva", "running", 1), ("Tom", "suspended", 1), ("", "", 0)]
+    {
+        p.list.push(mae_core::ipc::Phone {
+            name: name.into(),
+            connections,
+            headphones: "Bluetooth 1".into(),
+            delay_ms: 185.0,
+            sync_ms: Some(1.3),
+            audio: audio.into(),
+            missed: 0,
+        });
+    }
+    h.get_by_label("Phones").click();
+    settle(&mut h);
+    h.get_by_label("ready");
+    h.get_by_label("no sound");
+    h.get_by_label("gone");
+    shot(&mut h, "phones");
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Phones (prototype): phones in the same network scan a QR code and play the click through their
+  own headphones. The click is pulled forward by the delay of the headphones. No announcements yet.
+- Sync Check: measures how late a headphone is, with a microphone.
+
 ## 0.2.0
 
 - Songs: a setlist, tempo map with time signatures and glides, tap tempo, count-in, subdivisions,

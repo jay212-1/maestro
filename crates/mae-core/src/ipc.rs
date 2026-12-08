@@ -74,6 +74,32 @@ pub struct Status {
     pub playing: Option<Playing>,
     /// Things in the show that do not work, e.g. a sound file that is missing.
     pub warnings: Vec<String>,
+    pub phones: Phones,
+}
+
+/// Phones that play the click.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Phones {
+    /// Where they find the page.
+    pub urls: Vec<String>,
+    pub error: Option<String>,
+    pub list: Vec<Phone>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Phone {
+    pub name: String,
+    /// 0: it is gone.
+    pub connections: u32,
+    pub headphones: String,
+    /// The click is pulled forward by this much.
+    pub delay_ms: f64,
+    /// How well it knows the time (95 %).
+    pub sync_ms: Option<f64>,
+    /// What its browser says: "running" is good.
+    pub audio: String,
+    /// Clicks that came too late to be played.
+    pub missed: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

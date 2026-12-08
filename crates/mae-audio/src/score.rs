@@ -5,6 +5,9 @@ use mae_core::show::{Click, Song};
 use mae_core::tempo::Timeline;
 use std::sync::Arc;
 
+/// The pitch of first beat, beat and what is between.
+pub const PITCH: [f32; 3] = [1.5, 1.0, 0.75];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bus {
     Click = 0,
@@ -40,7 +43,7 @@ impl Score {
     ) -> Score {
         let at = |t: f64| (t * f64::from(rate)).round().max(0.0) as u64;
         let mut s = Score {
-            sounds: [1.5, 1.0, 0.75]
+            sounds: PITCH
                 .iter()
                 .map(|p| Arc::new(sound::click(click.sound, *p, rate)))
                 .collect(),

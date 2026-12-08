@@ -4,7 +4,7 @@
 |---|---|
 | a – Gerüst, Repos, Launcher | fertig (0.1.0, 2026-12-08) |
 | b – Tempo-Map, Click-Engine, Audio-Out, Ansagen | fertig (0.2.0, 2026-12-08) |
-| b2 – Bluetooth-Prototyp, Sync Check | als Nächstes |
+| b2 – Bluetooth-Prototyp, Sync Check | gebaut (0.3.0, 2026-12-08), Messung mit echten Handys offen: `B2-TEST.md` |
 | c – Timecode, Show Master | offen |
 | d – Conductor Screen | offen |
 | e – Handys | offen |
@@ -38,3 +38,16 @@ Offen:
 - Gerät während der Wiedergabe abziehen: gebaut, mit echter Hardware noch nicht getestet.
 - Click-Klang und Lautstärken hat noch niemand mit Kopfhörern beurteilt.
 - Linux und Windows sind nicht gebaut und nicht getestet (Cheter), auch die Sprachausgabe dort nicht.
+
+## b2 – geprüft auf macOS (Intel)
+
+- 20 simulierte Handys bekommen Song, Start und Stop.
+- Seite im Browser auf demselben Rechner: Uhr auf ±0,3 ms (eigene Schätzung der Seite, kein WLAN).
+- Sync Check findet Versatz, Streuung und Drift in künstlichen Aufnahmen.
+- macOS-Audiodienst hing: Song lief in der Engine stumm weiter, die Seite blieb verbunden und meldete „Sound was stopped“.
+
+Offen:
+
+- **Noch kein hörbarer Click eines Handys gemessen**: Der Audiodienst des Macs (coreaudiod) hing beim Test.
+- Hängt der Audiodienst länger, bleibt bei jedem neuen Versuch (alle 22 s) ein wartender Thread zurück.
+- Der 10-Minuten-Lauf aus b wurde abgebrochen und ist nachzuholen.

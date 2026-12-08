@@ -2,8 +2,10 @@
 
 use crate::score::Score;
 use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::atomic::{fence, Ordering};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Samples worked on at a time.
 const CHUNK: usize = 256;
@@ -24,6 +26,12 @@ enum Cmd {
 pub struct Shared {
     /// Samples rendered.
     clock: AtomicU64,
+    /// When which sample is heard: sample and ns since `base`. Odd `turn`:
+    /// just being written.
+    base: Instant,
+    turn: AtomicU32,
+    sample: AtomicU64,
+    heard: AtomicU64,
     /// Per bus: a bit for every output it goes to, and its level.
     outs: [AtomicU64; 2],
     gains: [AtomicU32; 2],
@@ -39,6 +47,20 @@ pub struct Controller {
 impl Controller {
     pub fn clock(&self) -> u64 {
         self.shared.clock.load(Relaxed)
+    }
+
+    /// A sample, and when it is heard.
+    pub fn heard(&self) -> Option<(u64, Instant)> {
+        let s = &self.shared;
+        for _ in 0..4 {
+            let turn = s.turn.load(Ordering::Acquire);
+            let (sample, ns) = (s.sample.load(Relaxed), s.heard.load(Relaxed));
+            fence(Ordering::Acquire);
+            if turn > 0 && turn.is_multiple_of(2) && s.turn.load(Relaxed) == turn {
+                return Some((sample, s.base + Duration::from_nanos(ns)));
+            }
+        }
+        None
     }
 
     /// Replaces what is playing. False: the audio thread takes no commands.
@@ -122,6 +144,10 @@ pub fn pair(rate: u32) -> (Controller, Renderer) {
     let (trash, back) = RingBuffer::new(256);
     let shared = Arc::new(Shared {
         clock: AtomicU64::new(0),
+        base: Instant::now(),
+        turn: AtomicU32::new(0),
+        sample: AtomicU64::new(0),
+        heard: AtomicU64::new(0),
         outs: [AtomicU64::new(0), AtomicU64::new(0)],
         gains: [AtomicU32::new(0), AtomicU32::new(0)],
     });
@@ -147,6 +173,18 @@ pub fn pair(rate: u32) -> (Controller, Renderer) {
 }
 
 impl Renderer {
+    /// What is rendered next is heard after `latency`.
+    pub fn stamp(&mut self, latency: Duration) {
+        let s = &self.shared;
+        let ns = (s.base.elapsed() + latency).as_nanos() as u64;
+        let turn = s.turn.load(Relaxed);
+        s.turn.store(turn.wrapping_add(1), Relaxed);
+        fence(Ordering::Release);
+        s.sample.store(self.clock, Relaxed);
+        s.heard.store(ns, Relaxed);
+        s.turn.store(turn.wrapping_add(2), Ordering::Release);
+    }
+
     /// Fill `out` (interleaved).
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
         out.fill(0.0);

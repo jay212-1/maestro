@@ -3,6 +3,7 @@
 
 pub mod app;
 mod app_edit;
+mod app_phones;
 mod app_show;
 mod app_start;
 mod open_files;

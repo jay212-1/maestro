@@ -118,6 +118,7 @@ impl Output {
                 let mut buf = [0.0; BLOCK];
                 let (mut epoch, mut blocks) = (Instant::now(), 0u64);
                 loop {
+                    driver.stamp(Duration::ZERO);
                     driver.run(&mut buf, 1);
                     blocks += 1;
                     let ns = u128::from(blocks) * BLOCK as u128 * 1_000_000_000 / u128::from(rate);
@@ -167,6 +168,12 @@ impl Driver {
         }
     }
 
+    fn stamp(&mut self, latency: Duration) {
+        if !self.broken {
+            self.renderer.stamp(latency);
+        }
+    }
+
     fn run(&mut self, out: &mut [f32], channels: usize) {
         if !self.broken {
             let r = &mut self.renderer;
@@ -177,6 +184,13 @@ impl Driver {
             out.fill(0.0);
         }
     }
+}
+
+/// From now until the buffer is heard, as far as the system knows.
+fn latency(i: &cpal::OutputCallbackInfo) -> Duration {
+    let t = i.timestamp();
+    let d = t.playback.duration_since(&t.callback).unwrap_or_default();
+    d.min(Duration::from_millis(500))
 }
 
 fn open(
@@ -235,13 +249,17 @@ fn open(
     let stream = match config.sample_format() {
         SampleFormat::F32 => d.build_output_stream(
             &c,
-            move |out: &mut [f32], _: &cpal::OutputCallbackInfo| driver.run(out, channels),
+            move |out: &mut [f32], i: &cpal::OutputCallbackInfo| {
+                driver.stamp(latency(i));
+                driver.run(out, channels);
+            },
             on_error,
             None,
         ),
         SampleFormat::I32 => d.build_output_stream(
             &c,
-            move |out: &mut [i32], _: &cpal::OutputCallbackInfo| {
+            move |out: &mut [i32], i: &cpal::OutputCallbackInfo| {
+                driver.stamp(latency(i));
                 for part in out.chunks_mut(scratch.len()) {
                     let s = &mut scratch[..part.len()];
                     driver.run(s, channels);
@@ -255,7 +273,8 @@ fn open(
         ),
         _ => d.build_output_stream(
             &c,
-            move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
+            move |out: &mut [i16], i: &cpal::OutputCallbackInfo| {
+                driver.stamp(latency(i));
                 for part in out.chunks_mut(scratch.len()) {
                     let s = &mut scratch[..part.len()];
                     driver.run(s, channels);

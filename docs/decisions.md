@@ -19,3 +19,7 @@
 - 2026-12-08: Nach einem Absturz der Engine läuft der Song dort weiter, wo er ohne Absturz wäre, wenn sie innerhalb von 15 s zurück ist.
 - 2026-12-08: Solange ein Song läuft, lässt sich keine andere Show öffnen.
 - 2026-12-08: Offline-Stimmen: macOS `say`, Windows System.Speech, Linux `espeak-ng`.
+- 2026-12-08: Webserver mit axum wie Show Master. Handys können nur lesen, nichts auslösen.
+- 2026-12-08: Handys planen 3 s statt 10 s voraus. Sie kennen ohnehin den ganzen Song; kürzer folgt genauer der Uhr des Servers.
+- 2026-12-08: Der Audio-Thread hält selbst fest, wann ein Sample zu hören ist; die Abfrage alle 10 ms war für 5 ms Zielgenauigkeit zu grob.
+- 2026-12-08: Ansagen auf den Handys kommen erst mit Meilenstein e.

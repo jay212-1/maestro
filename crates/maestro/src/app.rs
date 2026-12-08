@@ -60,6 +60,10 @@ pub struct App {
     pub edit: Option<Id>,
     /// The audio window is open.
     pub audio: Option<AudioSettings>,
+    pub phones_open: bool,
+    /// Which address the QR code shows.
+    pub(crate) url: usize,
+    pub(crate) check: Option<crate::app_phones::SyncCheck>,
     pub(crate) ctx: egui::Context,
     pub(crate) taps: Vec<(usize, Instant)>,
     pub(crate) speaking: Vec<(Id, String)>,
@@ -89,6 +93,9 @@ impl App {
             sent: Vec::new(),
             edit: None,
             audio: None,
+            phones_open: false,
+            url: 0,
+            check: None,
             ctx: ctx.clone(),
             taps: Vec::new(),
             speaking: Vec::new(),
@@ -482,7 +489,9 @@ impl App {
             });
         if editing {
             self.audio_window(ui.ctx());
+            self.check_window(ui.ctx());
         }
+        self.phones_window(ui.ctx());
         self.ask_window(ui.ctx());
     }
 
@@ -523,6 +532,7 @@ impl App {
                         Mode::Show if self.save() => {
                             self.mode = Mode::Show;
                             self.audio = None;
+                            self.check = None;
                             self.seen_selected = None;
                         }
                         Mode::Show => {}
@@ -538,6 +548,12 @@ impl App {
                         None => Some(self.status.settings.clone()),
                     };
                 }
+                if ui.button("Sync Check").clicked() {
+                    self.toggle_check();
+                }
+            }
+            if ui.button("Phones").clicked() {
+                self.phones_open = !self.phones_open;
             }
         });
     }
@@ -600,6 +616,10 @@ impl App {
                 }
             };
             ui.label(RichText::new(text).small().color(color));
+            if let Some((text, color)) = self.phones_line() {
+                ui.separator();
+                ui.label(RichText::new(text).small().color(color));
+            }
             let w = &self.status.warnings;
             if !w.is_empty() {
                 ui.separator();
