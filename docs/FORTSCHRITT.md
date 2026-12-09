@@ -8,7 +8,7 @@
 | c – Timecode, Show Master | fertig (0.4.0, 2026-12-09), LTC nur mit künstlichem Signal geprüft |
 | d – Conductor Screen | gebaut (0.7.0, 2026-12-09), mit echtem zweitem Monitor noch nicht geprüft |
 | e – Handys | offen |
-| f – NDI, Blueprint | offen |
+| f – NDI, Blueprint | fertig (0.8.0, 2026-12-09), NDI mit einem echten Mischer/Monitor-Empfänger noch nicht geprüft |
 | g – Härtung, Release | offen |
 
 ## a – geprüft auf macOS (Intel)
@@ -92,3 +92,24 @@ Offen:
 - „Höchstens 1 Bild Versatz“ ist für die Uhr belegt, nicht fürs Licht aus dem Monitor. Prüfen: Handy-Zeitlupe auf
   Lautsprecher und Monitor, dann „The monitor shows the picture late by“ einstellen.
 - Ändert man einen Song in EDIT, während er läuft, zeigt der Screen schon die Änderung, der Click erst beim nächsten Start.
+
+## f – geprüft auf macOS (Intel)
+
+- Blueprint 1.0.1 exportiert Songbibliothek und Setlisten (Commit 9aa429b, kein Release).
+- Import (Test im Fenster): Setlist wählen, neue Songs mit BPM/Länge/Notizen, Ansage als Text-Eintrag, vorhandene
+  Songs behalten Tempo-Map und Cues, Rückfrage „Keep them at the end“ / „Remove them“, Undo, fremde Datei abgelehnt.
+- NDI mit der echten Laufzeit (`/usr/local/lib/libndi.dylib`) und einem NDI-Empfänger im Test, Release-Build: alle 13
+  Größen und 1000×562 kommen an, mit Text in der Mitte. 1920×1080 bei 25/30/50/60 fps: gesendet und empfangen
+  25,0/30,0/50,0/60,0 fps. Längstes Bild beim Umschalten bis ~25 ms, sonst unter 10 ms.
+  (`cargo test --release -p maestro --test ndi -- --ignored`)
+- Absturz (Test gegen die echte Engine, echter `maestro --ndi`, zweimal `kill -9` während ein Song läuft): der Click
+  weicht höchstens 11 ms von der Wanduhr ab (so viel schwanken die Statusmeldungen auch sonst), NDI ist nach ~1 s
+  wieder da. NDI aus: der Prozess endet.
+- Gefunden und behoben: großer Text trennte Wörter („Welcom/e“) und machte jedes Bild sekundenlang langsam – betraf
+  auch den HDMI-Screen.
+
+Offen:
+
+- Nicht mit einem echten Videomischer oder NDI Studio Monitor geprüft, nur mit dem eigenen Testempfänger.
+- Linux und Windows nicht geprüft (NDI-Pfade wie in Lantern).
+- Der Lizenzhinweis steht im README; ob die NDI-Lizenz für die Verteilung mehr verlangt, vor dem Release prüfen.

@@ -2,6 +2,7 @@
 
 use crate::player::Player;
 use mae_core::ipc::{Device, RunInfo, Status, ToEngine, ToWindow, RUN_FILE};
+use mae_core::Show;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -36,14 +37,22 @@ struct Shared {
     seen: AtomicBool,
     /// Arguments that open what the window had open.
     reopen: Mutex<Vec<OsString>>,
+    /// The show the window sent last, counted (for the NDI process).
+    show: Mutex<(u64, Option<Show>)>,
+    /// The NDI process is connected.
+    ndi: AtomicBool,
+    ndi_reported: Arc<Mutex<Option<Instant>>>,
+    config: PathBuf,
 }
 
 /// Ends when the window quits Maestro. `Ok(false)`: another engine is running.
-/// `audio`: false in tests. `restart_window` starts the window with the arguments given.
+/// `audio`: false in tests. `restart_window` starts the window with the arguments given,
+/// `start_ndi` the NDI process (while NDI is on).
 pub fn run(
     config: &Path,
     audio: bool,
     mut restart_window: impl FnMut(&[OsString]) -> std::io::Result<()>,
+    mut start_ndi: impl FnMut() -> std::io::Result<std::process::Child>,
 ) -> std::io::Result<bool> {
     std::fs::create_dir_all(config)?;
     // Held until this process ends, however it ends.
@@ -69,6 +78,8 @@ pub fn run(
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "engine started");
 
     let status = Arc::new(Mutex::new(Status::default()));
+    lock_ok(&status).ndi.settings = crate::ndi::load(config);
+    let mut watch = crate::ndi::Watch::new();
     let devices = Arc::new(Mutex::new(Vec::<Device>::new()));
     let (tx, commands) = mpsc::channel();
     let net = match audio {
@@ -113,6 +124,10 @@ pub fn run(
         window: AtomicBool::new(false),
         seen: AtomicBool::new(false),
         reopen: Mutex::new(Vec::new()),
+        show: Mutex::new((0, None)),
+        ndi: AtomicBool::new(false),
+        ndi_reported: watch.reported.clone(),
+        config: config.to_path_buf(),
     });
     let started = Instant::now();
     let mut restarts: Vec<Instant> = Vec::new();
@@ -132,6 +147,7 @@ pub fn run(
         } else {
             std::thread::sleep(Duration::from_millis(50));
         }
+        watch.tick(&shared.status, &mut start_ndi);
         if shared.window.load(SeqCst) {
             (gone, gave_up) = (None, false);
         } else if !shared.seen.load(SeqCst) {
@@ -160,6 +176,7 @@ pub fn run(
             gone = Some(Instant::now());
         }
     }
+    watch.end();
     let _ = lock_ok(&shared.player).send(ToEngine::Quit);
     let _ = player.join();
     let _ = std::fs::remove_file(run_file);
@@ -207,6 +224,10 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>) {
     let mut read = BufReader::new(read);
     match receive(&mut read, MAX_HELLO) {
         Some(ToEngine::Hello { key: k }) if k == key => {}
+        Some(ToEngine::NdiHello { key: k }) if k == key => {
+            ndi_client(&stream, read, shared);
+            return;
+        }
         _ => return,
     }
     if shared.window.swap(true, SeqCst) {
@@ -249,6 +270,20 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>) {
                 shared.quit.store(true, SeqCst);
                 break;
             }
+            ToEngine::Ndi { settings } => {
+                let settings = settings.checked();
+                crate::ndi::save(&shared.config, &settings);
+                lock_ok(&shared.status).ndi.settings = settings;
+            }
+            ToEngine::NdiHello { .. } | ToEngine::NdiReport { .. } => {}
+            ToEngine::Load { show, dir } => {
+                {
+                    let mut s = lock_ok(&shared.show);
+                    s.0 += 1;
+                    s.1 = Some((*show).clone());
+                }
+                let _ = lock_ok(&shared.player).send(ToEngine::Load { show, dir });
+            }
             m => {
                 let _ = lock_ok(&shared.player).send(m);
             }
@@ -258,6 +293,55 @@ fn client(stream: TcpStream, key: &str, shared: &Arc<Shared>) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
     shared.window.store(false, SeqCst);
     tracing::info!("window disconnected");
+}
+
+/// The NDI process: it gets the show and the status, and reports.
+fn ndi_client(stream: &TcpStream, mut read: BufReader<TcpStream>, shared: &Arc<Shared>) {
+    if shared.ndi.swap(true, SeqCst) {
+        return;
+    }
+    tracing::info!("NDI process connected");
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let over = Arc::new(AtomicBool::new(false));
+    if let Ok(out) = stream.try_clone() {
+        let (over, shared) = (over.clone(), shared.clone());
+        let _ = std::thread::Builder::new()
+            .name("mae-ndi-status".into())
+            .spawn(move || {
+                let mut sent = 0;
+                while !over.load(SeqCst) {
+                    let show = {
+                        let s = lock_ok(&shared.show);
+                        (s.0 != sent).then(|| (s.0, s.1.clone()))
+                    };
+                    if let Some((n, Some(show))) = show {
+                        sent = n;
+                        let m = ToWindow::Show {
+                            show: Box::new(show),
+                        };
+                        if send(&out, &m).is_err() {
+                            break;
+                        }
+                    }
+                    let now = lock_ok(&shared.status).clone();
+                    if send(&out, &ToWindow::Status(Box::new(now))).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(STATUS_EVERY);
+                }
+                let _ = out.shutdown(std::net::Shutdown::Both);
+            });
+    }
+    while let Some(m) = receive(&mut read, MAX_HELLO * 4) {
+        if let ToEngine::NdiReport { report } = m {
+            *lock_ok(&shared.ndi_reported) = Some(Instant::now());
+            lock_ok(&shared.status).ndi.report = report;
+        }
+    }
+    over.store(true, SeqCst);
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    shared.ndi.store(false, SeqCst);
+    tracing::info!("NDI process disconnected");
 }
 
 fn reopen_args(path: Option<PathBuf>, show_mode: bool) -> Vec<OsString> {

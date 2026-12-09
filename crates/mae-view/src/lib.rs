@@ -2,6 +2,7 @@
 //! [`paint`] draws it into any rectangle (a monitor, a preview, NDI).
 //! Black, with as little on it as possible.
 
+pub mod clock;
 mod paint;
 mod scene;
 

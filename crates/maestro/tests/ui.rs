@@ -537,3 +537,132 @@ fn conductor_switches_texts_and_monitor() {
     h.state_mut().settings.screen.display = None;
     h.state().settings.save();
 }
+
+#[test]
+fn songs_come_from_blueprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    let file = dir.path().join("Tour.showtime.json");
+    std::fs::write(
+        &file,
+        r#"{"format": "showtime-exchange", "version": 1, "generator": "Blueprint 1.0.1",
+            "songs": [{"title": "Midnight Train", "bpm": 98.0, "duration": 200.0},
+                      {"title": "New One", "bpm": 140.0, "duration": 120.0, "notes": "Drums start"}],
+            "setlists": [
+              {"name": "Short", "entries": [{"kind": "song", "title": "New One"}]},
+              {"name": "Tour", "entries": [
+                {"kind": "song", "title": "Midnight Train", "transition": "attacca"},
+                {"kind": "announcement", "title": "Hello Hamburg!"},
+                {"kind": "song", "title": "New One", "duration": 120.0}]}]}"#,
+    )
+    .unwrap();
+    h.state_mut().import_file(&file);
+    settle(&mut h);
+    shot(&mut h, "import-pick");
+    h.get_by_label("Tour (2 songs)").click();
+    settle(&mut h);
+    shot(&mut h, "import-missing");
+    // Opening and Finale are not in the setlist.
+    assert!(h.query_by_label("• Opening").is_some() && h.query_by_label("• Finale").is_some());
+    h.get_by_label("Keep them at the end").click();
+    settle(&mut h);
+    let titles = |h: &Harness<'static, App>| -> Vec<String> {
+        let d = h.state().doc.as_ref().unwrap();
+        d.show
+            .songs
+            .iter()
+            .map(|s| {
+                if s.is_text() {
+                    s.text.clone()
+                } else {
+                    s.title.clone()
+                }
+            })
+            .collect()
+    };
+    assert_eq!(
+        titles(&h),
+        [
+            "Midnight Train",
+            "Hello Hamburg!",
+            "New One",
+            "Opening",
+            "Finale"
+        ]
+    );
+    // Midnight Train kept its tempo map (two tempos, 120 BPM), New One is new.
+    let d = h.state().doc.as_ref().unwrap();
+    assert_eq!(d.show.songs[0].tempo.len(), 2);
+    let new = &d.show.songs[2];
+    assert_eq!(
+        (new.tempo[0].bpm, new.bars, new.notes.as_str()),
+        (140.0, 70, "Drums start")
+    );
+    // Undo brings the old setlist back.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    settle(&mut h);
+    assert_eq!(titles(&h), ["Opening", "Midnight Train", "Finale"]);
+    // Again, removing what is not in it.
+    h.state_mut().import_file(&file);
+    settle(&mut h);
+    h.get_by_label("Tour (2 songs)").click();
+    settle(&mut h);
+    h.get_by_label("Remove them").click();
+    settle(&mut h);
+    assert_eq!(titles(&h), ["Midnight Train", "Hello Hamburg!", "New One"]);
+    // Not an exchange file.
+    std::fs::write(&file, "{}").unwrap();
+    h.state_mut().import_file(&file);
+    settle(&mut h);
+    assert!(h.state().importing.is_none());
+}
+
+#[test]
+fn ndi_is_set_up_beside_the_monitor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    h.get_by_label("Screen").click();
+    settle(&mut h);
+    h.get_by_label("NDI").click();
+    settle(&mut h);
+    let ndi = |h: &Harness<'static, App>| {
+        h.state()
+            .sent
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                ToEngine::Ndi { settings } => Some(settings.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(ndi(&h).on);
+    // In the window and in the status bar.
+    assert_eq!(h.query_all_by_label("NDI starting").count(), 2);
+    h.get_by_label("Size").click();
+    settle(&mut h);
+    h.get_by_label("1280×1024 (5:4)").click();
+    settle(&mut h);
+    assert_eq!((ndi(&h).width, ndi(&h).height), (1280, 1024));
+    // What the engine reports.
+    let n = &mut h.state_mut().status.ndi;
+    n.running = true;
+    n.report.size = [1280, 1024];
+    n.report.fps = 59.9;
+    n.report.receivers = Some(2);
+    settle(&mut h);
+    shot(&mut h, "ndi-running");
+    assert_eq!(
+        h.query_all_by_label("NDI: Maestro, 1280×1024, 60 fps")
+            .count(),
+        2
+    );
+    h.state_mut().status.ndi.report.error = "NDI runtime not found".into();
+    settle(&mut h);
+    assert_eq!(
+        h.query_all_by_label("NDI: NDI runtime not found").count(),
+        2
+    );
+}

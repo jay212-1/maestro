@@ -59,6 +59,18 @@ pub enum ToEngine {
     },
     /// Maestro is being quit.
     Quit,
+    /// The NDI output's settings (from the window).
+    Ndi {
+        settings: NdiSettings,
+    },
+    /// Instead of `Hello`: the NDI process. It gets the show and the status.
+    NdiHello {
+        key: String,
+    },
+    /// From the NDI process, about once a second.
+    NdiReport {
+        report: NdiReport,
+    },
 }
 
 /// Engine to window.
@@ -73,6 +85,10 @@ pub enum ToWindow {
     Busy,
     /// Twenty times a second.
     Status(Box<Status>),
+    /// To the NDI process: the show, whenever it changes.
+    Show {
+        show: Box<Show>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -87,6 +103,99 @@ pub struct Status {
     pub phones: Phones,
     pub sync: SyncSettings,
     pub tc: TcInfo,
+    #[serde(default)]
+    pub ndi: NdiInfo,
+}
+
+/// The sizes offered for NDI (any other can be typed in).
+pub const NDI_SIZES: [(u32, u32); 13] = [
+    (640, 480),
+    (800, 600),
+    (1024, 768),
+    (1280, 720),
+    (1280, 800),
+    (1280, 1024),
+    (1366, 768),
+    (1440, 900),
+    (1600, 900),
+    (1600, 1200),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+];
+pub const NDI_RATES: [u32; 4] = [25, 30, 50, 60];
+/// Width and height an NDI picture may have.
+pub const NDI_MIN: u32 = 160;
+pub const NDI_MAX: u32 = 3840;
+
+/// The conductor screen as an NDI source, per computer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct NdiSettings {
+    pub on: bool,
+    /// The source's name on the network.
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// The picture is drawn this much ahead (the receiver's delay).
+    pub latency_ms: i32,
+}
+
+impl Default for NdiSettings {
+    fn default() -> Self {
+        NdiSettings {
+            on: false,
+            name: "Maestro".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            latency_ms: 0,
+        }
+    }
+}
+
+impl NdiSettings {
+    /// Within the limits.
+    pub fn checked(mut self) -> Self {
+        self.width = self.width.clamp(NDI_MIN, NDI_MAX) & !1;
+        self.height = self.height.clamp(NDI_MIN, NDI_MAX) & !1;
+        if !NDI_RATES.contains(&self.fps) {
+            self.fps = 60;
+        }
+        self.latency_ms = self.latency_ms.clamp(-500, 2000);
+        if self.name.trim().is_empty() {
+            self.name = "Maestro".into();
+        }
+        self
+    }
+}
+
+/// What the NDI process says about itself.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct NdiReport {
+    /// "" while it works; else why not (e.g. no NDI runtime).
+    pub error: String,
+    /// Receivers watching, if the runtime says.
+    pub receivers: Option<u32>,
+    /// Pictures sent in the last second, and the longest draw (ms).
+    pub fps: f64,
+    pub longest_ms: f64,
+    /// The size being sent.
+    pub size: [u32; 2],
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct NdiInfo {
+    pub settings: NdiSettings,
+    /// The process is connected and reporting.
+    pub running: bool,
+    pub report: NdiReport,
+    /// Why it is not running (it keeps crashing ...).
+    pub problem: String,
+    pub restarts: u32,
 }
 
 /// Where the timecode comes from (per computer).

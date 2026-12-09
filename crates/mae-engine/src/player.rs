@@ -653,7 +653,10 @@ impl Player {
                 error: self.error.clone(),
             });
         let devices = lock(&self.devices).clone();
-        *lock(&self.status) = Status {
+        let tc = self.tc_info();
+        let mut status = lock(&self.status);
+        let ndi = std::mem::take(&mut status.ndi);
+        *status = Status {
             audio,
             settings: self.settings.clone(),
             devices,
@@ -662,7 +665,8 @@ impl Player {
             warnings: self.warnings.clone(),
             phones,
             sync: self.sync.clone(),
-            tc: self.tc_info(),
+            tc,
+            ndi,
         };
     }
 }

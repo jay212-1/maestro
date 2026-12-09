@@ -9,6 +9,7 @@
 pub mod clock;
 pub mod link;
 pub mod log;
+pub mod ndi;
 pub mod player;
 mod player_tc;
 pub mod server;

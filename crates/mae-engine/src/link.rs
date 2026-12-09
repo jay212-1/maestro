@@ -286,6 +286,7 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
                     (shared.wake)();
                 }
             }
+            Ok(ToWindow::Show { .. }) => {}
             Err(e) => tracing::warn!("message from the engine: {e}"),
         }
         if let Some(pid) = pid {

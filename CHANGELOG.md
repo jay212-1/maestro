@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+
+- NDI: the conductor screen as an NDI source, in its own process (`maestro --ndi`) that the engine
+  starts and restarts when it crashes or hangs; the click and the monitor never wait for it. Sizes
+  from 640×480 to 1920×1200 or any other, 25/30/50/60 frames a second, a delay of its own. Set up in
+  "Screen"; the status bar shows it. Needs the NDI runtime (NDI Tools).
+- File › Import from Blueprint…: the songs of a Blueprint setlist (exchange file of Blueprint 1.0.1 or
+  newer) with title, tempo, length and notes; breaks and announcements become text entries. Songs
+  already in the show keep their tempo maps and cues; entries the setlist does not have are kept at
+  the end or removed, as you choose.
+- Conductor screen: a big text no longer breaks a word in two, and long texts no longer slow the
+  screen down.
+
 ## 0.7.0
 
 - Conductor screen: bar and beat, cue, and a line with song title and cue number each go to one of

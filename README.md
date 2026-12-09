@@ -3,10 +3,16 @@
 Click, cues and conductor screen for live shows, part of the Showtime Suite. Written in Rust (egui),
 for macOS, Windows and Linux.
 
-**Status: 0.7, in progress.** Songs with tempo maps, click, cues and announcements work, the click on
+**Status: 0.8, in progress.** Songs with tempo maps, click, cues and announcements work, the click on
 phones as a prototype (TCP port 7480), and following timecode from Show Master (MIDI timecode over
 RTP-MIDI, port 5010, or LTC). Remote control over HTTP (port 7480) and OSC (UDP 7481) is off unless
-switched on. The conductor screen runs on a monitor of its own; NDI is still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
+switched on. The conductor screen runs on a monitor of its own and as an NDI source; songs can be imported from Blueprint. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
+
+## NDI
+
+NDI output uses the NDI runtime installed on the computer (NDI Tools from
+[ndi.video](https://ndi.video/tools/)); Maestro does not ship it. NDI® is a registered trademark of
+Vizrt NDI AB.
 
 ## Install
 

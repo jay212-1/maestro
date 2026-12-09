@@ -15,6 +15,10 @@ struct Engine {
     thread: std::thread::JoinHandle<bool>,
 }
 
+fn no_ndi() -> std::io::Result<std::process::Child> {
+    Err(std::io::Error::other("no NDI here"))
+}
+
 fn engine() -> Engine {
     engine_in(tempfile::tempdir().unwrap())
 }
@@ -23,10 +27,15 @@ fn engine_in(dir: tempfile::TempDir) -> Engine {
     let path = dir.path().to_path_buf();
     let (tx, restarted) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        mae_engine::server::run(&path, false, |a| {
-            let _ = tx.send(a.to_vec());
-            Ok(())
-        })
+        mae_engine::server::run(
+            &path,
+            false,
+            |a| {
+                let _ = tx.send(a.to_vec());
+                Ok(())
+            },
+            no_ndi,
+        )
         .unwrap()
     });
     for _ in 0..100 {
@@ -69,7 +78,7 @@ fn a_window_connects_and_quits() {
     assert!(matches!(hello, ToWindow::Welcome { .. }));
     // A second window and a second engine are turned away.
     assert_eq!(window(e.dir.path()).1, ToWindow::Busy);
-    assert!(!mae_engine::server::run(e.dir.path(), false, |_| Ok(())).unwrap());
+    assert!(!mae_engine::server::run(e.dir.path(), false, |_| Ok(()), no_ndi).unwrap());
     send(&mut w, &ToEngine::Quit);
     assert!(e.thread.join().unwrap());
     assert!(e.restarted.try_recv().is_err(), "quitting restarts nothing");

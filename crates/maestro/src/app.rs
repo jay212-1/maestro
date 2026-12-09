@@ -61,10 +61,13 @@ pub struct App {
     /// The audio window is open.
     pub audio: Option<AudioSettings>,
     pub phones_open: bool,
+    pub importing: Option<crate::app_import::Importing>,
+    /// The NDI name being typed.
+    pub(crate) ndi_name: Option<String>,
     pub displays: Vec<crate::app_screen::Disp>,
     pub(crate) displays_at: Option<std::time::Instant>,
-    pub(crate) clock: crate::app_screen::ViewClock,
-    pub(crate) shown: crate::app_screen::Shown,
+    pub(crate) clock: mae_view::clock::ViewClock,
+    pub(crate) shown: mae_view::clock::Shown,
     pub(crate) screen_started: Option<std::time::Instant>,
     pub(crate) screen_open: bool,
     pub(crate) frames: crate::app_screen::FrameMeter,
@@ -103,6 +106,8 @@ impl App {
             edit: None,
             audio: None,
             phones_open: false,
+            importing: None,
+            ndi_name: None,
             displays: Vec::new(),
             displays_at: None,
             clock: Default::default(),
@@ -512,6 +517,7 @@ impl App {
             self.check_window(ui.ctx());
             self.sync_window(ui.ctx());
             self.screen_settings(ui.ctx());
+            self.import_window(ui.ctx());
         }
         self.screen_window(ui.ctx());
         self.phones_window(ui.ctx());
@@ -608,6 +614,10 @@ impl App {
             self.say("Saved".into(), theme::OK);
         }
         ui.separator();
+        if item(ui, "Import from Blueprint…", "") {
+            self.ask_import();
+        }
+        ui.separator();
         if item(ui, "Undo", "Cmd/Ctrl+Z") {
             self.undo();
         }
@@ -648,6 +658,10 @@ impl App {
             };
             ui.label(RichText::new(text).small().color(color));
             if let Some((text, color)) = self.screen_line() {
+                ui.separator();
+                ui.label(RichText::new(text).small().color(color));
+            }
+            if let Some((text, color)) = self.ndi_line() {
                 ui.separator();
                 ui.label(RichText::new(text).small().color(color));
             }

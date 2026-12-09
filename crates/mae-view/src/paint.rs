@@ -26,21 +26,36 @@ fn galley(
     p.layout_job(job)
 }
 
-/// Text as large as fits into `r`, wrapped, centred.
+/// Text as large as fits into `r`, wrapped, centred. Sizes are tried at one
+/// small size (with the wrap width scaled to match), so only the size finally
+/// drawn is rasterized: trying many large sizes fills egui's glyph atlas anew
+/// in every frame.
 fn fill(p: &Painter, r: Rect, t: &str, color: Color32) {
     if t.is_empty() || r.width() < 2.0 || r.height() < 2.0 {
         return;
     }
+    const REF: f32 = 32.0;
     let family = FontFamily::Proportional;
+    // No word is broken: the widest one fits on a line.
+    let widest = t
+        .split_whitespace()
+        .map(|w| galley(p, w, REF, &family, color, f32::INFINITY).size().x)
+        .fold(0.0, f32::max);
     let mut size = r.height() * 0.8;
-    let mut g = galley(p, t, size, &family, color, r.width());
-    for _ in 0..40 {
-        if g.size().x <= r.width() + 0.5 && g.size().y <= r.height() + 0.5 {
+    if widest > 0.0 {
+        size = size.min(r.width() / widest * REF * 0.98);
+    }
+    for _ in 0..60 {
+        let k = size / REF;
+        let g = galley(p, t, REF, &family, color, r.width() / k);
+        if (g.size().x * k <= r.width() + 0.5 && g.size().y * k <= r.height() + 0.5) || size < 4.0 {
             break;
         }
-        size *= 0.92;
-        g = galley(p, t, size, &family, color, r.width());
+        size *= 0.95;
     }
+    // Whole points: the same size in every frame.
+    let size = size.floor().max(1.0);
+    let g = galley(p, t, size, &family, color, r.width());
     p.galley(
         pos2(r.center().x, r.center().y - g.size().y / 2.0),
         g,

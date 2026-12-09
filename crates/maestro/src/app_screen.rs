@@ -8,15 +8,12 @@
 use crate::app::App;
 use crate::theme;
 use egui::{ComboBox, DragValue, RichText, Ui};
-use mae_core::ipc::Playing;
-use mae_core::show::{Id, Screen, Show, Song};
+use mae_core::ipc::{ToEngine, NDI_MAX, NDI_MIN, NDI_RATES, NDI_SIZES};
+use mae_core::show::{Screen, Show, Song};
 use mae_core::tempo::Timeline;
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 pub const TITLE: &str = "Maestro Conductor";
-/// Statuses (20 a second) the clock looks back on.
-const KEEP: usize = 20;
 
 /// A monitor, as winit reports it (points, relative to the main display).
 #[derive(Clone, Debug, PartialEq)]
@@ -35,53 +32,6 @@ impl Disp {
         let hz = self.hz.map_or(String::new(), |h| format!(", {h} Hz"));
         let here = if self.here { ", this window" } else { "" };
         format!("{} ({}×{}{hz}{here})", self.name, self.px[0], self.px[1])
-    }
-}
-
-/// Where the playing song is, on this process's clock.
-#[derive(Default)]
-pub struct ViewClock {
-    key: Option<(Id, u64)>,
-    starts: VecDeque<Instant>,
-    last: Option<Instant>,
-}
-
-fn shift(t: Instant, secs: f64) -> Instant {
-    let d = Duration::from_secs_f64(secs.abs().min(1e6));
-    match secs >= 0.0 {
-        true => t + d,
-        false => t.checked_sub(d).unwrap_or(t),
-    }
-}
-
-impl ViewClock {
-    pub fn observe(&mut self, p: Option<&Playing>, received: Instant) {
-        let Some(p) = p else {
-            self.key = None;
-            self.starts.clear();
-            return;
-        };
-        if self.last == Some(received) {
-            return;
-        }
-        self.last = Some(received);
-        if self.key != Some((p.song, p.key)) {
-            self.key = Some((p.song, p.key));
-            self.starts.clear();
-        }
-        self.starts.push_back(shift(received, -p.secs));
-        if self.starts.len() > KEEP {
-            self.starts.pop_front();
-        }
-    }
-
-    /// Seconds since the first click at `at`.
-    pub fn secs(&self, at: Instant) -> Option<f64> {
-        let start = *self.starts.iter().min()?;
-        Some(match at.checked_duration_since(start) {
-            Some(d) => d.as_secs_f64(),
-            None => -start.duration_since(at).as_secs_f64(),
-        })
     }
 }
 
@@ -122,23 +72,6 @@ impl FrameMeter {
             self.shown = Some((fps, self.longest));
             (self.since, self.frames, self.longest) = (Some(now), 0, 0.0);
         }
-    }
-}
-
-/// The song on the screen and its beats, worked out once.
-#[derive(Default)]
-pub struct Shown {
-    song: Option<Song>,
-    time: Timeline,
-}
-
-impl Shown {
-    fn get(&mut self, song: &Song) -> &Timeline {
-        if self.song.as_ref() != Some(song) {
-            self.time = Timeline::new(song);
-            self.song = Some(song.clone());
-        }
-        &self.time
     }
 }
 
@@ -187,24 +120,19 @@ impl App {
             .find(|(_, d)| d.name == *name)
     }
 
-    /// What the screen shows at `at`: the song playing, or the text
-    /// entry selected, or nothing.
+    /// What the screen shows at `at`.
     fn scene_now(&mut self, at: Instant) -> mae_view::Scene {
         let Some(doc) = self.doc.as_ref() else {
             return mae_view::Scene::default();
         };
-        if let Some(p) = &self.status.playing {
-            let (Some(song), Some(secs)) = (doc.show.song(p.song), self.clock.secs(at)) else {
-                return mae_view::Scene::default();
-            };
-            let screen = doc.show.screen;
-            let time = self.shown.get(song);
-            return mae_view::scene(song, time, screen, secs);
-        }
-        match self.status.selected.and_then(|id| doc.show.song(id)) {
-            Some(s) if s.is_text() => mae_view::text(&s.text),
-            _ => mae_view::Scene::default(),
-        }
+        mae_view::clock::now(
+            &doc.show,
+            self.status.playing.as_ref(),
+            self.status.selected,
+            &self.clock,
+            &mut self.shown,
+            at,
+        )
     }
 
     /// For the status bar.
@@ -248,7 +176,7 @@ impl App {
         // Drawn for when it is seen: the next frame, plus the monitor's delay.
         let frame = 1.0 / f64::from(d.hz.unwrap_or(60).max(1));
         let ahead = frame + f64::from(self.settings.screen.latency_ms) / 1000.0;
-        let scene = self.scene_now(shift(Instant::now(), ahead));
+        let scene = self.scene_now(mae_view::clock::shift(Instant::now(), ahead));
         let zoom = ctx.zoom_factor().max(0.1);
         let borderless =
             cfg!(target_os = "macos") || std::env::var_os("MAESTRO_BORDERLESS").is_some();
@@ -294,6 +222,130 @@ impl App {
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+    }
+
+    /// The same picture as an NDI source (its own process, run by the engine).
+    fn ndi_settings(&mut self, ui: &mut Ui) {
+        let before = self.status.ndi.settings.clone();
+        let mut s = before.clone();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.on, RichText::new("NDI").strong());
+            ui.label("Name");
+            let name = self.ndi_name.get_or_insert_with(|| s.name.clone());
+            let r = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+            if r.lost_focus() {
+                s.name = name.trim().to_string();
+            } else if !r.has_focus() {
+                name.clone_from(&s.name);
+            }
+        });
+        let label = |(w, h): (u32, u32)| {
+            let g = gcd(w, h).max(1);
+            let shape = match (w / g, h / g) {
+                (683, 384) => "16:9".to_string(),
+                (8, 5) => "16:10".to_string(),
+                (a, b) => format!("{a}:{b}"),
+            };
+            format!("{w}×{h} ({shape})")
+        };
+        let size = (s.width, s.height);
+        let custom = !NDI_SIZES.contains(&size);
+        ui.horizontal(|ui| {
+            ComboBox::from_label("Size")
+                .selected_text(if custom {
+                    "Other".to_string()
+                } else {
+                    label(size)
+                })
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    for z in NDI_SIZES {
+                        if ui.selectable_label(size == z, label(z)).clicked() {
+                            (s.width, s.height) = z;
+                        }
+                    }
+                    if ui.selectable_label(custom, "Other").clicked() && !custom {
+                        (s.width, s.height) = (1000, 600);
+                    }
+                });
+            if custom {
+                ui.add(
+                    DragValue::new(&mut s.width)
+                        .range(NDI_MIN..=NDI_MAX)
+                        .suffix(" px"),
+                );
+                ui.label("×");
+                ui.add(
+                    DragValue::new(&mut s.height)
+                        .range(NDI_MIN..=NDI_MAX)
+                        .suffix(" px"),
+                );
+            }
+        });
+        ui.horizontal(|ui| {
+            ComboBox::from_label("Frames a second")
+                .selected_text(s.fps.to_string())
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    for f in NDI_RATES {
+                        ui.selectable_value(&mut s.fps, f, f.to_string());
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.label("The receiver shows the picture late by");
+            ui.add(
+                DragValue::new(&mut s.latency_ms)
+                    .range(-500..=2000)
+                    .suffix(" ms"),
+            );
+        })
+        .response
+        .on_hover_text("NDI receivers and video mixers usually need 1–3 frames.");
+        if let Some((text, color)) = self.ndi_line() {
+            ui.colored_label(color, text);
+        } else {
+            ui.label(
+                RichText::new("Needs the NDI runtime (NDI Tools from ndi.video).")
+                    .small()
+                    .color(theme::MUTED),
+            );
+        }
+        let s = s.checked();
+        if s != before {
+            self.status.ndi.settings = s.clone();
+            self.ndi_name = Some(s.name.clone());
+            self.send(ToEngine::Ndi { settings: s });
+        }
+    }
+
+    /// For the status bar.
+    pub(crate) fn ndi_line(&self) -> Option<(String, egui::Color32)> {
+        let n = &self.status.ndi;
+        let s = &n.settings;
+        if !s.on {
+            return None;
+        }
+        if !n.problem.is_empty() {
+            return Some((format!("NDI: {}", n.problem), theme::ERROR));
+        }
+        if !n.report.error.is_empty() {
+            return Some((format!("NDI: {}", n.report.error), theme::ERROR));
+        }
+        if !n.running {
+            return Some(("NDI starting".into(), theme::WARN));
+        }
+        // Not the receivers: the runtime's count was found wrong.
+        let r = &n.report;
+        let slow = r.fps < f64::from(s.fps) * 0.9;
+        let color = if slow { theme::WARN } else { theme::OK };
+        Some((
+            format!(
+                "NDI: {}, {}×{}, {:.0} fps",
+                s.name, r.size[0], r.size[1], r.fps
+            ),
+            color,
+        ))
     }
 
     pub(crate) fn toggle_screen(&mut self) {
@@ -346,6 +398,9 @@ impl App {
                 })
                 .response
                 .on_hover_text("The screen is drawn this much ahead. Projectors and TVs often need 20–100 ms.");
+                ui.add_space(8.0);
+                ui.separator();
+                self.ndi_settings(ui);
             });
         if s != self.settings.screen {
             self.settings.screen = s;
@@ -489,57 +544,10 @@ pub(crate) fn text_entry(ui: &mut Ui, song: &mut Song) {
     preview(ui, &mae_view::text(&song.text), 420.0);
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    fn playing(key: u64, secs: f64) -> Playing {
-        Playing {
-            song: 1,
-            key,
-            title: String::new(),
-            secs,
-            length: 60.0,
-            bar: 1,
-            beat: 1,
-            beats_in_bar: 4,
-            bpm: 120.0,
-            cue: String::new(),
-            next_cue: String::new(),
-            next_in: 0.0,
-        }
-    }
-
-    #[test]
-    fn the_least_late_status_counts() {
-        let t0 = Instant::now();
-        let mut c = ViewClock::default();
-        // Sent every 50 ms, arriving 0–8 ms late.
-        for (k, late) in [3, 8, 0, 5, 1, 7].iter().enumerate() {
-            let sent = 1.0 + k as f64 * 0.05;
-            let at = t0 + Duration::from_secs_f64(sent) + Duration::from_millis(*late);
-            c.observe(Some(&playing(1, sent)), at);
-        }
-        let s = c.secs(t0 + Duration::from_secs(2)).unwrap();
-        assert!((s - 2.0).abs() < 1e-6, "{s}");
-        // Before the first click.
-        assert!((c.secs(t0).unwrap() + 0.0).abs() < 1e-6);
-        let mut d = ViewClock::default();
-        d.observe(Some(&playing(1, -0.4)), t0);
-        assert!((d.secs(t0 + Duration::from_millis(100)).unwrap() + 0.3).abs() < 1e-6);
-    }
-
-    #[test]
-    fn a_new_start_forgets_the_old_one() {
-        let t0 = Instant::now();
-        let mut c = ViewClock::default();
-        c.observe(Some(&playing(1, 5.0)), t0);
-        // Moved 2 s back (timecode located): a new key.
-        c.observe(Some(&playing(2, 3.0)), t0 + Duration::from_millis(50));
-        let s = c.secs(t0 + Duration::from_millis(50)).unwrap();
-        assert!((s - 3.0).abs() < 1e-6, "{s}");
-        c.observe(None, t0);
-        assert!(c.secs(t0).is_none());
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
     }
 }
