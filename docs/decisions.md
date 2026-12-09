@@ -23,3 +23,10 @@
 - 2026-12-08: Handys planen 3 s statt 10 s voraus. Sie kennen ohnehin den ganzen Song; kürzer folgt genauer der Uhr des Servers.
 - 2026-12-08: Der Audio-Thread hält selbst fest, wann ein Sample zu hören ist; die Abfrage alle 10 ms war für 5 ms Zielgenauigkeit zu grob.
 - 2026-12-08: Ansagen auf den Handys kommen erst mit Meilenstein e.
+- 2026-12-09: Timecode wählt Song und Stelle. `tc_start` ist die Zeit des ersten Clicks samt Vorzähler; ein Song ohne Ende reicht bis zum nächsten. Einstieg mitten im Song geht.
+- 2026-12-09: Die Regeln zum Einrasten, Weiterlaufen und Stoppen sind Show Masters (`chase.rs` kopiert): Einrasten nach 4 Frames, 2 s Weiterlaufen, Full Frame und Rückwärts stoppen sofort.
+- 2026-12-09: STOP mitten in einem Timecode-Song bleibt stumm, bis der Timecode springt, neu einrastet oder der nächste Song beginnt. PANIC hält den Timecode an, bis RESUME.
+- 2026-12-09: Timecode-Bausteine (`sm-timecode`, `sm-rtpmidi`, `sm-mdns`) unverändert aus Show Master/Lantern kopiert; zwei neue Clippy-Regeln sind deshalb im Workspace erlaubt, `clippy.toml` wie Show Master.
+- 2026-12-09: RTP-MIDI-Sitzung „Maestro“ auf Port 5010 (Show Master 5004, Lantern 5008). Timecode- und Fernsteuerungs-Einstellungen gehören zum Rechner (`sync.json`), die Bildrate zur Show.
+- 2026-12-09: Fernsteuerung per HTTP (Port 7480) und OSC (UDP 7481) ist aus, bis man sie einschaltet; optional nur von bestimmten Adressen, dieser Rechner darf immer. Befehle sind doppelt harmlos (`start?song=3` startet Song 3 nicht neu).
+- 2026-12-09: PANIC erscheint nur, wenn eine Timecode-Quelle eingestellt ist; ohne Timecode wäre es dasselbe wie STOP.

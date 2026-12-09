@@ -3,8 +3,10 @@
 Click, cues and conductor screen for live shows, part of the Showtime Suite. Written in Rust (egui),
 for macOS, Windows and Linux.
 
-**Status: 0.3, in progress.** Songs with tempo maps, click, cues and announcements work, and the click on
-phones as a prototype (TCP port 7480). Timecode and conductor screen are still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
+**Status: 0.4, in progress.** Songs with tempo maps, click, cues and announcements work, the click on
+phones as a prototype (TCP port 7480), and following timecode from Show Master (MIDI timecode over
+RTP-MIDI, port 5010, or LTC). Remote control over HTTP (port 7480) and OSC (UDP 7481) is off unless
+switched on. The conductor screen is still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
 
 ## Install
 
@@ -28,6 +30,12 @@ Measure the click through a loopback device, while Maestro plays into it:
 
 ```bash
 cargo run --release -p mae-audio --example listen -- "BlackHole 64ch" 60
+```
+
+Against a real Show Master (started with `showmaster --headless --local-only --port 7499`):
+
+```bash
+SHOWMASTER_PORT=7499 cargo test -p mae-engine --test processes follows_a_real -- --ignored --nocapture
 ```
 
 Logs are in the `logs` folder of Maestro's settings (macOS: `~/Library/Application Support/maestro`).

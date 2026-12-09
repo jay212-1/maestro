@@ -5,6 +5,8 @@
 //! finds out how far its own clock is off, gets all clicks of a song at once
 //! and plays them by itself.
 
+pub mod remote;
+
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -29,7 +31,7 @@ const MAX_CLIENTS: usize = 64;
 const MAX_PHONES: usize = 64;
 /// A phone speaks every second.
 const SILENT: Duration = Duration::from_secs(10);
-const RETRY: Duration = Duration::from_secs(5);
+pub(crate) const RETRY: Duration = Duration::from_secs(5);
 const RATE: u32 = 48_000;
 
 /// What the phones should play.
@@ -52,12 +54,15 @@ struct Inner {
     clients: AtomicUsize,
     port: AtomicU16,
     error: Mutex<Option<String>>,
+    allow: Mutex<remote::Allow>,
+    commands: Mutex<Option<std::sync::mpsc::Sender<mae_core::ipc::ToEngine>>>,
+    osc_error: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
 pub struct Net(Arc<Inner>);
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -74,6 +79,9 @@ impl Net {
             clients: AtomicUsize::new(0),
             port: AtomicU16::new(0),
             error: Mutex::default(),
+            allow: Mutex::default(),
+            commands: Mutex::default(),
+            osc_error: Mutex::default(),
         }));
         let n = net.clone();
         std::thread::Builder::new()
@@ -85,7 +93,13 @@ impl Net {
                     .enable_all()
                     .build();
                 match rt {
-                    Ok(rt) => rt.block_on(serve(n, port)),
+                    Ok(rt) => {
+                        // Tests (port 0) leave OSC alone.
+                        if port != 0 {
+                            rt.spawn(remote::osc(n.clone()));
+                        }
+                        rt.block_on(serve(n, port));
+                    }
                     Err(e) => *lock(&n.0.error) = Some(e.to_string()),
                 }
             })?;
@@ -195,6 +209,7 @@ async fn serve(net: Net, port: u16) {
         .route("/", get(page))
         .route("/click/{sound}/{n}", get(click))
         .route("/ws", get(connect))
+        .route("/api/v1/{name}", get(remote::http).post(remote::http))
         .with_state(net.clone());
     loop {
         let e = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
@@ -206,7 +221,10 @@ async fn serve(net: Net, port: u16) {
                 let l = l.tap_io(|s| {
                     let _ = s.set_nodelay(true);
                 });
-                match axum::serve(l, app.clone()).await {
+                let app = app
+                    .clone()
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+                match axum::serve(l, app).await {
                     Ok(()) => "the web server ended".to_string(),
                     Err(e) => e.to_string(),
                 }

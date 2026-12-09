@@ -341,3 +341,45 @@ fn phones_and_sync_check() {
     h.get_by_label("gone");
     shot(&mut h, "phones");
 }
+
+#[test]
+fn timecode_start_settings_and_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    sent(&mut h);
+    let field = h.get_by_label("Timecode start");
+    field.click();
+    field.type_text("01:02:03:04");
+    settle(&mut h);
+    let d = h.state().doc.as_ref().unwrap();
+    let s = d.show.song(2).unwrap();
+    assert_eq!(
+        s.tc_start.map(|t| t.to_string()),
+        Some("01:02:03:04".into())
+    );
+    assert!(h.query_by_label("When the timecode stops coming").is_some());
+    h.get_by_label("Timecode").click();
+    settle(&mut h);
+    h.get_by_label("MTC (network)").click();
+    settle(&mut h);
+    shot(&mut h, "timecode");
+    let said = sent(&mut h);
+    assert!(
+        matches!(&said[..], [.., ToEngine::Sync { settings }] if settings.source == mae_core::ipc::TcSource::Mtc),
+        "{said:?}"
+    );
+    h.get_by_label("SHOW").click();
+    settle(&mut h);
+    assert!(h.query_by_label("PANIC").is_none(), "only with timecode");
+    h.state_mut().status.sync.source = mae_core::ipc::TcSource::Mtc;
+    settle(&mut h);
+    h.get_by_label("PANIC").click();
+    settle(&mut h);
+    assert!(sent(&mut h).contains(&ToEngine::Panic));
+    h.state_mut().status.tc.held = true;
+    settle(&mut h);
+    h.get_by_label("RESUME").click();
+    settle(&mut h);
+    assert!(sent(&mut h).contains(&ToEngine::Resume));
+}

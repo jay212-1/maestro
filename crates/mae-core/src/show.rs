@@ -1,6 +1,7 @@
 //! The show: what a `.maestro` file holds. The songs are the setlist, in order.
 
 use serde::{Deserialize, Serialize};
+pub use sm_timecode::{FrameRate, Timecode};
 
 /// Raised when the file changes in a way older versions cannot read.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -19,6 +20,8 @@ pub struct Show {
     pub name: String,
     pub notes: String,
     pub click: Click,
+    /// Of the timecode that starts the songs.
+    pub rate: FrameRate,
     pub songs: Vec<Song>,
 }
 
@@ -29,6 +32,7 @@ impl Default for Show {
             name: String::new(),
             notes: String::new(),
             click: Click::default(),
+            rate: FrameRate::default(),
             songs: Vec::new(),
         }
     }
@@ -91,6 +95,19 @@ pub struct Song {
     pub lead: bool,
     pub tempo: Vec<Tempo>,
     pub cues: Vec<Cue>,
+    /// Where its first click is on the timecode; none: started by GO.
+    pub tc_start: Option<Timecode>,
+    pub on_loss: OnLoss,
+}
+
+/// What happens when the timecode stays away during the song.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnLoss {
+    #[default]
+    Stop,
+    /// Play on to its end.
+    Run,
 }
 
 impl Default for Song {
@@ -105,6 +122,8 @@ impl Default for Song {
             lead: true,
             tempo: vec![Tempo::default()],
             cues: Vec::new(),
+            tc_start: None,
+            on_loss: OnLoss::Stop,
         }
     }
 }

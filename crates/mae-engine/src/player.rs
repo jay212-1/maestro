@@ -2,11 +2,15 @@
 //! itself is made on the audio thread and does not wait for this one.
 
 use crate::clock::ClockMap;
+use crate::player_tc::Follow;
+use crate::timecode::{Heard, Input};
 use mae_audio::output::Output;
 use mae_audio::score::Score;
 use mae_audio::{gain, sound};
 use mae_core::file::atomic_write;
-use mae_core::ipc::{AudioSettings, AudioStatus, Device, Phones, Playing, Status, ToEngine};
+use mae_core::ipc::{
+    AudioSettings, AudioStatus, Device, Phones, Playing, Status, SyncSettings, ToEngine,
+};
 use mae_core::show::{Click, Id, Show, Song};
 use mae_core::tempo::Timeline;
 use mae_net::Net;
@@ -32,6 +36,7 @@ const SETTLE: Duration = Duration::from_millis(200);
 const RESUME: Duration = Duration::from_secs(15);
 
 const AUDIO_FILE: &str = "audio.json";
+const SYNC_FILE: &str = "sync.json";
 const RESUME_FILE: &str = "resume.json";
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -42,18 +47,18 @@ struct Resume {
     saved_ms: u64,
 }
 
-struct Play {
-    song: Song,
+pub(crate) struct Play {
+    pub(crate) song: Song,
     click: Click,
     dir: PathBuf,
     time: Timeline,
-    score: Arc<Score>,
+    pub(crate) score: Arc<Score>,
     rate: u32,
     /// For the phones: new at every start.
     key: u64,
     /// The first click, on the output's clock and on the computer's.
-    start: i64,
-    start_at: Instant,
+    pub(crate) start: i64,
+    pub(crate) start_at: Instant,
     start_ms: u64,
 }
 
@@ -63,22 +68,26 @@ pub struct Player {
     config: PathBuf,
     /// False: never open a device (tests).
     audio: bool,
-    net: Option<Net>,
+    pub(crate) net: Option<Net>,
     starts: u64,
+    pub(crate) sync: SyncSettings,
+    pub(crate) input: Option<Input>,
+    pub(crate) heard: Receiver<Heard>,
+    pub(crate) follow: Follow,
     status: Arc<Mutex<Status>>,
     devices: Arc<Mutex<Vec<Device>>>,
     settings: AudioSettings,
-    show: Show,
+    pub(crate) show: Show,
     dir: PathBuf,
     selected: Option<Id>,
-    playing: Option<Play>,
-    out: Option<Output>,
+    pub(crate) playing: Option<Play>,
+    pub(crate) out: Option<Output>,
     /// A device that is being opened.
     opening: Option<Receiver<Result<Output, String>>>,
     /// It has to be opened again after that.
     again: bool,
     error: Option<String>,
-    map: ClockMap,
+    pub(crate) map: ClockMap,
     clock: u64,
     moved: Instant,
     tried: Instant,
@@ -116,7 +125,15 @@ impl Player {
         let resume = config.join(RESUME_FILE);
         let found: Option<Resume> = read(&resume);
         let _ = std::fs::remove_file(resume);
+        let (tx, heard) = channel();
+        let sync: SyncSettings = read(&config.join(SYNC_FILE)).unwrap_or_default();
+        let mut input = Input::new(tx, audio);
+        input.apply(&sync);
         Player {
+            sync,
+            input: Some(input),
+            heard,
+            follow: Follow::default(),
             settings: read(&config.join(AUDIO_FILE)).unwrap_or_default(),
             config: config.to_path_buf(),
             audio,
@@ -147,6 +164,8 @@ impl Player {
     /// Until Quit.
     pub fn run(mut self, commands: &Receiver<ToEngine>) {
         self.open();
+        self.new_chaser();
+        self.allow();
         loop {
             self.tick();
             self.publish();
@@ -172,6 +191,7 @@ impl Player {
                 if let Some(p) = &self.playing {
                     tracing::info!("STOP {}", p.song.title);
                 }
+                self.stopped_by_hand();
                 self.stop();
             }
             ToEngine::Audio { settings } => {
@@ -189,6 +209,22 @@ impl Player {
                     self.set_buses();
                 }
             }
+            ToEngine::Sync { settings } => {
+                if let Ok(t) = serde_json::to_vec_pretty(&settings) {
+                    if let Err(e) = atomic_write(&self.config.join(SYNC_FILE), &t) {
+                        tracing::error!("timecode settings: {e}");
+                    }
+                }
+                self.sync_settings(settings);
+            }
+            ToEngine::Panic => self.panic(),
+            ToEngine::Resume => self.resume_tc(),
+            ToEngine::Start { number } => {
+                if let Some(s) = number.checked_sub(1).and_then(|i| self.show.songs.get(i)) {
+                    self.selected = Some(s.id);
+                    self.go();
+                }
+            }
             _ => {}
         }
     }
@@ -202,6 +238,7 @@ impl Player {
             self.selected = self.show.songs.first().map(|s| s.id);
         }
         self.check();
+        self.tc_loaded();
         let Some(r) = self.resume.take() else { return };
         let now = now_ms();
         let fresh = now.saturating_sub(r.saved_ms) < RESUME.as_millis() as u64;
@@ -253,6 +290,11 @@ impl Player {
             }
         }
         self.sounds.retain(|k, _| used.contains(k));
+        for (a, b) in mae_core::tc::overlaps(&show) {
+            let name = |id| show.song(id).map_or("?", |s| s.title.as_str());
+            self.warnings
+                .push(format!("{} runs into {} on the timecode", name(a), name(b)));
+        }
         self.show = show;
     }
 
@@ -322,10 +364,32 @@ impl Player {
         }
         self.rejoin = None;
         self.playing = Some(p);
+        self.follow.by_tc = false;
         self.save_resume();
     }
 
-    fn stop(&mut self) {
+    /// Start a song whose first click is at `start` (may be past).
+    pub(crate) fn start_at(&mut self, song: Song, start: i64) {
+        let id = song.id;
+        let Some(mut p) = self.prepare(song) else {
+            return;
+        };
+        let Some(out) = &mut self.out else { return };
+        p.start = start;
+        p.start_at = self.map.instant_of(start);
+        let ago = Instant::now()
+            .saturating_duration_since(p.start_at)
+            .as_millis() as u64;
+        p.start_ms = now_ms().saturating_sub(ago);
+        out.controller.play(p.score.clone(), start);
+        self.rejoin = None;
+        self.playing = Some(p);
+        self.selected = Some(id);
+        self.save_resume();
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.follow.by_tc = false;
         if let Some(out) = &mut self.out {
             out.controller.stop();
         }
@@ -416,6 +480,7 @@ impl Player {
         } else if self.playing.is_some() && self.saved.elapsed() > Duration::from_secs(1) {
             self.save_resume();
         }
+        self.chase();
     }
 
     // ------------------------------------------------------------- output
@@ -516,6 +581,8 @@ impl Player {
         }
         self.set_buses();
         self.check();
+        // Its samples count from 0 again.
+        self.new_chaser();
         if let Some(mut p) = self.playing.take() {
             if p.rate != rate {
                 p.score = self.score(&p.song, &p.time, p.click, &p.dir.clone(), rate);
@@ -588,6 +655,8 @@ impl Player {
             playing,
             warnings: self.warnings.clone(),
             phones,
+            sync: self.sync.clone(),
+            tc: self.tc_info(),
         };
     }
 }

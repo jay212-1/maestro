@@ -5,7 +5,7 @@
 | a – Gerüst, Repos, Launcher | fertig (0.1.0, 2026-12-08) |
 | b – Tempo-Map, Click-Engine, Audio-Out, Ansagen | fertig (0.2.0, 2026-12-08) |
 | b2 – Bluetooth-Prototyp, Sync Check | gebaut (0.3.0, 2026-12-08), Messung mit echten Handys offen: `B2-TEST.md` |
-| c – Timecode, Show Master | offen |
+| c – Timecode, Show Master | fertig (0.4.0, 2026-12-09), LTC nur mit künstlichem Signal geprüft |
 | d – Conductor Screen | offen |
 | e – Handys | offen |
 | f – NDI, Blueprint | offen |
@@ -54,3 +54,22 @@ Offen:
 - Der macOS-Audiodienst (coreaudiod) hing beim Testen einige Minuten systemweit, auch ohne Maestro; Ursache unklar.
 - Hängt der Audiodienst länger, bleibt bei jedem neuen Versuch (alle 22 s) ein wartender Thread zurück.
 - Der 10-Minuten-Lauf aus b wurde abgebrochen und ist nachzuholen.
+
+## c – geprüft auf macOS (Intel)
+
+- Gegen einen echten Show Master 1.1.1 (headless, RTP-MIDI auf demselben Rechner): verbunden, bei
+  00:59:58:00 gestartet, Maestro rastet ein und startet den Song bei 01:00:00:00. Über 11 s meist
+  10–30 ms Abstand zu Show Masters angezeigtem Timecode (grob gemessen: Abfrage über HTTP, in Frames).
+  `tc_stop` stoppt sofort.
+- Automatisch: MTC per RTP-MIDI → Einrasten, Position im Song, 2 s Weiterlaufen, dann Stopp; Sprung in
+  den zweiten Song mitten hinein; Full Frame stoppt; PANIC ignoriert Timecode bis RESUME.
+- HTTP-Befehle: aus = 403, an = ausgeführt, Adressliste, unbekannte Befehle 404. OSC-Nachrichten werden gelesen.
+- Oberfläche: Timecode-Start, Verhalten bei Verlust, Timecode-Fenster, PANIC/RESUME.
+
+Offen:
+
+- LTC ist nur durch Show Masters Decoder-Tests abgedeckt, nicht mit einem echten LTC-Signal am Eingang.
+- Show Master über ein echtes Netzwerk (zwei Rechner, WLAN) nicht getestet, nur auf demselben Rechner.
+- Startet Maestros Engine neu, verbindet sich Show Master erst nach einigen Sekunden wieder (im Test bis
+  etwa 30 s, wenn die alte Verbindung kein BYE bekam). Abhilfe in Maestro: unter „Connect“ selbst verbinden.
+- Clickgenauigkeit gegen Show Masters Audio nicht in Samples gemessen (nur Positionsanzeige).

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- Timecode: songs can have a timecode start. With MIDI timecode from Show Master (RTP-MIDI, found
+  by Bonjour) or LTC on an audio input, the timecode picks the song and where it is, also in the
+  middle of a song. It locks after 4 frames, goes on by itself for 2 s when the timecode stops, and
+  stops at once on a stop or when it runs backwards. Per song: stop or play on when it is lost.
+- PANIC (SHOW mode, only with timecode): silence, and the timecode is ignored until RESUME.
+- Remote control, off unless switched on: HTTP `/api/v1/start?song=N`, `go`, `stop`, `next`,
+  `previous`, `panic`, `resume` on port 7480, and OSC (`/maestro/start 3`, ...) on UDP port 7481;
+  optionally only from some addresses.
+- Warnings for songs that overlap on the timecode.
+
 ## 0.3.1
 
 - Sync Check: a single click far off no longer shows up as drift.

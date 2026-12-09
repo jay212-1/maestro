@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.89"
@@ -15,6 +15,9 @@ thiserror = "2"
 tracing = "0.1"
 mae-core = { path = "crates/mae-core" }
 mae-engine = { path = "crates/mae-engine" }
+sm-timecode = { path = "crates/sm-timecode" }
+sm-rtpmidi = { path = "crates/sm-rtpmidi" }
+sm-mdns = { path = "crates/sm-mdns" }
 mae-net = { path = "crates/mae-net" }
 mae-audio = { path = "crates/mae-audio" }
 
@@ -25,6 +28,9 @@ unsafe_code = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
+# The copies from Show Master (sm-*) are kept as they are.
+manual_is_multiple_of = "allow"
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 opt-level = 3

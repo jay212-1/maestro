@@ -47,6 +47,16 @@ pub enum ToEngine {
     Audio {
         settings: AudioSettings,
     },
+    Sync {
+        settings: SyncSettings,
+    },
+    /// Silence; the timecode is ignored until `Resume`.
+    Panic,
+    Resume,
+    /// Start the song at this place of the setlist (from 1); remote control.
+    Start {
+        number: usize,
+    },
     /// Maestro is being quit.
     Quit,
 }
@@ -75,6 +85,94 @@ pub struct Status {
     /// Things in the show that do not work, e.g. a sound file that is missing.
     pub warnings: Vec<String>,
     pub phones: Phones,
+    pub sync: SyncSettings,
+    pub tc: TcInfo,
+}
+
+/// Where the timecode comes from (per computer).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TcSource {
+    #[default]
+    Off,
+    /// MIDI timecode over the network (RTP-MIDI).
+    Mtc,
+    /// Linear timecode on an audio input.
+    Ltc,
+}
+
+impl TcSource {
+    pub const ALL: [TcSource; 3] = [TcSource::Off, TcSource::Mtc, TcSource::Ltc];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TcSource::Off => "Off",
+            TcSource::Mtc => "MTC (network)",
+            TcSource::Ltc => "LTC (audio input)",
+        }
+    }
+}
+
+/// Timecode and remote control, per computer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct SyncSettings {
+    pub source: TcSource,
+    /// The RTP-MIDI session others connect to.
+    pub rtp_name: String,
+    pub rtp_port: u16,
+    /// Sessions (`ip:port`) this one connects to.
+    pub connect_to: Vec<String>,
+    /// `None`: the system's default input.
+    pub ltc_device: Option<String>,
+    /// From 0.
+    pub ltc_channel: u16,
+    pub lock_frames: u32,
+    /// The click goes on for so long when the timecode stops coming.
+    pub freewheel_ms: u32,
+    /// The timecode comes this much late.
+    pub latency_ms: i32,
+    /// HTTP and OSC commands are taken.
+    pub remote: bool,
+    /// From these addresses only; empty: from all.
+    pub allow: Vec<String>,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        SyncSettings {
+            source: TcSource::Off,
+            rtp_name: "Maestro".into(),
+            rtp_port: 5010,
+            connect_to: Vec::new(),
+            ltc_device: None,
+            ltc_channel: 0,
+            lock_frames: 4,
+            freewheel_ms: 2000,
+            latency_ms: 0,
+            remote: false,
+            allow: Vec::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct TcInfo {
+    /// What the input does ("waiting for MTC on ..."), or why not.
+    pub input: String,
+    pub error: Option<String>,
+    /// locked, freewheel, lost ... (as in Show Master).
+    pub state: String,
+    /// The last timecode, e.g. "01:00:12:05".
+    pub timecode: String,
+    /// The song there (also while stopped: where it would be).
+    pub song: Option<Id>,
+    pub held: bool,
+    /// RTP-MIDI sessions connected, and others found on the network (name, address).
+    pub peers: Vec<String>,
+    pub found: Vec<(String, String)>,
+    /// Something wrong with HTTP / OSC.
+    pub remote_error: Option<String>,
 }
 
 /// Phones that play the click.

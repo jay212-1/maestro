@@ -61,6 +61,8 @@ pub struct App {
     /// The audio window is open.
     pub audio: Option<AudioSettings>,
     pub phones_open: bool,
+    pub(crate) sync: Option<crate::app_sync::SyncWindow>,
+    pub(crate) tc_edit: crate::app_sync::TcEdit,
     /// Which address the QR code shows.
     pub(crate) url: usize,
     pub(crate) check: Option<crate::app_phones::SyncCheck>,
@@ -94,6 +96,8 @@ impl App {
             edit: None,
             audio: None,
             phones_open: false,
+            sync: None,
+            tc_edit: Default::default(),
             url: 0,
             check: None,
             ctx: ctx.clone(),
@@ -490,6 +494,7 @@ impl App {
         if editing {
             self.audio_window(ui.ctx());
             self.check_window(ui.ctx());
+            self.sync_window(ui.ctx());
         }
         self.phones_window(ui.ctx());
         self.ask_window(ui.ctx());
@@ -533,6 +538,7 @@ impl App {
                             self.mode = Mode::Show;
                             self.audio = None;
                             self.check = None;
+                            self.sync = None;
                             self.seen_selected = None;
                         }
                         Mode::Show => {}
@@ -547,6 +553,9 @@ impl App {
                         Some(_) => None,
                         None => Some(self.status.settings.clone()),
                     };
+                }
+                if ui.button("Timecode").clicked() {
+                    self.toggle_sync();
                 }
                 if ui.button("Sync Check").clicked() {
                     self.toggle_check();
@@ -616,6 +625,10 @@ impl App {
                 }
             };
             ui.label(RichText::new(text).small().color(color));
+            if let Some((text, color)) = self.tc_line() {
+                ui.separator();
+                ui.label(RichText::new(text).small().color(color));
+            }
             if let Some((text, color)) = self.phones_line() {
                 ui.separator();
                 ui.label(RichText::new(text).small().color(color));

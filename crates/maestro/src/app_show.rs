@@ -113,7 +113,12 @@ impl App {
         let playing = self.status.playing.is_some();
         ui.horizontal(|ui| {
             let w = |part: f32| if big { part } else { 90.0 };
-            let full = ui.available_width() - 3.0 * ui.spacing().item_spacing.x;
+            let held = self.status.tc.held;
+            let panic = held || self.status.sync.source != mae_core::ipc::TcSource::Off;
+            let gaps = if panic { 4.0 } else { 3.0 };
+            let full = ui.available_width() - gaps * ui.spacing().item_spacing.x;
+            // Without PANIC, STOP and GO share its room.
+            let spare = if panic { 0.0 } else { 0.07 };
             let button =
                 |ui: &mut Ui, on: bool, width: f32, t: &str, ink: Color32, fill: Color32| {
                     let b = egui::Button::new(RichText::new(t).size(size).strong().color(ink))
@@ -123,20 +128,39 @@ impl App {
                 };
             if big {
                 let c = theme::CARD;
-                if button(ui, ready, full * 0.16, "Previous", theme::TEXT, c) {
+                if button(ui, ready, full * 0.13, "Previous", theme::TEXT, c) {
                     self.send(ToEngine::Previous);
                 }
-                if button(ui, ready, full * 0.16, "Next", theme::TEXT, c) {
+                if button(ui, ready, full * 0.13, "Next", theme::TEXT, c) {
                     self.send(ToEngine::Next);
                 }
             }
+            // PANIC: silence, and the timecode is ignored until RESUME.
+            let (t, ink, fill) = match held {
+                true => ("RESUME", theme::ON_BRAND, theme::WARN),
+                false => ("PANIC", Color32::WHITE, Color32::from_rgb(127, 29, 29)),
+            };
+            if panic && button(ui, self.connected(), w(full * 0.14), t, ink, fill) {
+                self.send(if held {
+                    ToEngine::Resume
+                } else {
+                    ToEngine::Panic
+                });
+            }
             // Stop is never locked.
             let fill = if playing { theme::ERROR } else { theme::CARD };
-            if button(ui, true, w(full * 0.26), "STOP", Color32::WHITE, fill) {
+            if button(
+                ui,
+                true,
+                w(full * (0.22 + spare)),
+                "STOP",
+                Color32::WHITE,
+                fill,
+            ) {
                 self.send(ToEngine::Stop);
             }
             let dark = Color32::from_rgb(3, 30, 13);
-            let hit = button(ui, ready, w(full * 0.42), "GO", dark, theme::OK);
+            let hit = button(ui, ready, w(full * (0.38 + spare)), "GO", dark, theme::OK);
             if hit {
                 self.go();
             }

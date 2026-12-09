@@ -77,6 +77,9 @@ pub fn run(
             .ok(),
         false => None,
     };
+    if let Some(n) = &net {
+        n.set_commands(tx.clone());
+    }
     let player = Player::new(config, audio, net.clone(), status.clone(), devices.clone());
     let player = std::thread::Builder::new()
         .name("mae-player".into())

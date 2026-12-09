@@ -214,3 +214,265 @@ fn after_a_crash_the_song_goes_on_where_it_would_be() {
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
+
+/// Sends MIDI timecode at 25 fps from `from` (frame number) for `frames` frames,
+/// as Show Master does: quarter frames, a full cycle every two frames.
+fn mtc(sender: &sm_rtpmidi::Session, from: u64, frames: u64) {
+    use sm_timecode::{FrameRate, Timecode};
+    let t0 = std::time::Instant::now();
+    for k in (0..frames).step_by(2) {
+        let tc = Timecode::from_frame_number(from + k, FrameRate::F25);
+        let (h, m, s, f) = (tc.hours, tc.minutes, tc.seconds, tc.frames);
+        let pieces = [
+            f & 15,
+            f >> 4,
+            s & 15,
+            s >> 4,
+            m & 15,
+            m >> 4,
+            h & 15,
+            (h >> 4) | 2,
+        ];
+        for (n, v) in pieces.iter().enumerate() {
+            let due = t0 + Duration::from_micros((k * 40_000) + n as u64 * 10_000);
+            std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+            sender.send(&[0xF1, ((n as u8) << 4) | v]).unwrap();
+        }
+    }
+}
+
+#[test]
+fn timecode_picks_the_song_and_where_it_is() {
+    use mae_core::ipc::{SyncSettings, TcSource};
+    use mae_core::show::{Show, Song};
+    let dir = tempfile::tempdir().unwrap();
+    let sync = SyncSettings {
+        source: TcSource::Mtc,
+        rtp_name: "Maestro Test".into(),
+        rtp_port: 0,
+        ..SyncSettings::default()
+    };
+    std::fs::write(
+        dir.path().join("sync.json"),
+        serde_json::to_vec(&sync).unwrap(),
+    )
+    .unwrap();
+    let e = engine_in(dir);
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    let song = |id, tc: &str| Song {
+        id,
+        title: format!("Song {id}"),
+        bars: 0,
+        count_in: 0,
+        tc_start: tc.parse().ok(),
+        ..Song::default()
+    };
+    let show = Show {
+        songs: vec![song(1, "01:00:00:00"), song(2, "02:00:00:00")],
+        ..Show::default()
+    };
+    send(
+        &mut w,
+        &ToEngine::Load {
+            show: Box::new(show),
+            dir: PathBuf::from("/nowhere"),
+        },
+    );
+    let s = status(&mut r, |s| s.tc.input.contains("port"));
+    // Without a network (sandbox) there is nothing to test.
+    let Some(port) =
+        s.tc.input
+            .split("port ")
+            .nth(1)
+            .and_then(|p| p.split(')').next())
+    else {
+        return;
+    };
+    let mut c = sm_rtpmidi::SessionConfig::new("Sender");
+    c.port = 0;
+    let sender = sm_rtpmidi::Session::start(c).unwrap();
+    sender
+        .connect(format!("127.0.0.1:{port}").parse().unwrap())
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while sender
+        .peers()
+        .iter()
+        .all(|p| p.state != sm_rtpmidi::PeerState::Connected)
+    {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no connection");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // From 00:59:59:00, two seconds; the song is followed while it comes.
+    let hour = 3600 * 25;
+    let s = std::thread::scope(|scope| {
+        let t0 = std::time::Instant::now();
+        scope.spawn(|| mtc(&sender, hour - 25, 50));
+        let s = status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.secs > 0.5));
+        let want = t0.elapsed().as_secs_f64() - 1.0;
+        let got = s.playing.as_ref().map_or(0.0, |p| p.secs);
+        assert!((got - want).abs() < 0.1, "{got} {want}");
+        s
+    });
+    assert_eq!(
+        (s.playing.unwrap().song, s.tc.state.as_str()),
+        (1, "locked")
+    );
+    assert!(s.tc.peers.iter().any(|p| p == "Sender"), "{:?}", s.tc.peers);
+    // It goes on by itself for two seconds, then stops.
+    let s = status(&mut r, |s| s.tc.state == "freewheel");
+    assert!(s.playing.is_some());
+    let s = status(&mut r, |s| s.playing.is_none());
+    assert_eq!(s.tc.state, "lost");
+    // A jump to the second song.
+    std::thread::scope(|scope| {
+        let t0 = std::time::Instant::now();
+        scope.spawn(|| mtc(&sender, 2 * hour + 50, 25));
+        let s = status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.secs > 2.5));
+        let p = s.playing.unwrap();
+        let want = 2.0 + t0.elapsed().as_secs_f64();
+        assert_eq!(p.song, 2);
+        assert!((p.secs - want).abs() < 0.1, "{} {want}", p.secs);
+    });
+    // A full frame stops it at once.
+    sender
+        .send(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, (1 << 5) | 1, 0, 30, 0, 0xF7])
+        .unwrap();
+    let s = status(&mut r, |s| s.playing.is_none());
+    assert_eq!((s.tc.state.as_str(), s.tc.song), ("stopped", Some(1)));
+    // PANIC: the timecode is ignored until RESUME.
+    send(&mut w, &ToEngine::Panic);
+    mtc(&sender, hour + 25, 12);
+    let s = status(&mut r, |s| s.tc.held);
+    assert!(s.playing.is_none());
+    send(&mut w, &ToEngine::Resume);
+    mtc(&sender, hour + 50, 12);
+    let s = status(&mut r, |s| s.playing.is_some());
+    assert_eq!(s.playing.unwrap().song, 1);
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}
+
+/// A request to Show Master on this computer.
+fn sm(port: u16, method: &str, path: &str, body: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    answer
+        .split("\r\n\r\n")
+        .nth(1)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Against a real Show Master (`showmaster --headless --local-only --port N`):
+/// `SHOWMASTER_PORT=N cargo test -p mae-engine --test processes -- --ignored`
+#[test]
+#[ignore]
+fn follows_a_real_show_master() {
+    use mae_core::ipc::{SyncSettings, TcSource};
+    use mae_core::show::{Show, Song};
+    let port: u16 = std::env::var("SHOWMASTER_PORT").unwrap().parse().unwrap();
+    let session: serde_json::Value =
+        serde_json::from_str(&sm(port, "GET", "/api/session", "")).unwrap();
+    let token = session["token"].as_str().unwrap().to_string();
+    let cmd = |c: serde_json::Value| {
+        let a = sm(
+            port,
+            "POST",
+            &format!("/api/v1/command?token={token}"),
+            &c.to_string(),
+        );
+        assert!(a.contains("\"ok\":true"), "{c}: {a}");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let sync = SyncSettings {
+        source: TcSource::Mtc,
+        rtp_name: "Maestro SM Test".into(),
+        rtp_port: 5110,
+        ..SyncSettings::default()
+    };
+    std::fs::write(
+        dir.path().join("sync.json"),
+        serde_json::to_vec(&sync).unwrap(),
+    )
+    .unwrap();
+    let e = engine_in(dir);
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    let show = Show {
+        songs: vec![Song {
+            id: 1,
+            title: "Opener".into(),
+            bars: 0,
+            count_in: 0,
+            tc_start: "01:00:00:00".parse().ok(),
+            ..Song::default()
+        }],
+        ..Show::default()
+    };
+    send(
+        &mut w,
+        &ToEngine::Load {
+            show: Box::new(show),
+            dir: PathBuf::from("/nowhere"),
+        },
+    );
+    status(&mut r, |s| s.tc.input.contains("5110"));
+    cmd(serde_json::json!({"cmd": "tc_stop"}));
+    cmd(serde_json::json!({"cmd": "update_show", "patch": {
+        "rtp_midi": {"enabled": true, "session_name": "Show Master", "port": 5104},
+        "timecode": {"rate": "25", "start": "00:59:58:00", "mode": "freerun",
+                     "mtc_enabled": true, "mtc_port": "rtp:Show Master", "source": "generator"}}}));
+    std::thread::sleep(Duration::from_secs(1));
+    cmd(serde_json::json!({"cmd": "rtp_connect", "addr": "127.0.0.1:5110"}));
+    // Show Master invites again every few seconds.
+    let t0 = std::time::Instant::now();
+    while status(&mut r, |_| true).tc.peers.is_empty() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "Show Master did not connect"
+        );
+    }
+    cmd(serde_json::json!({"cmd": "tc_start", "from": "00:59:58:00"}));
+    let s = status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.secs > 1.0));
+    assert_eq!(s.tc.state, "locked");
+    // Maestro against Show Master's own clock for ten seconds.
+    let mut worst = 0.0f64;
+    for _ in 0..20 {
+        // Status comes 20 times a second: the newest, then Show Master's.
+        for _ in 0..9 {
+            status(&mut r, |_| true);
+        }
+        let s = status(&mut r, |_| true);
+        let state: serde_json::Value = serde_json::from_str(&sm(
+            port,
+            "GET",
+            &format!("/api/v1/state?token={token}"),
+            "",
+        ))
+        .unwrap();
+        let tc: sm_timecode::Timecode = state["tick"]["tc"]["position"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let theirs = tc.to_frame_number(sm_timecode::FrameRate::F25) as f64 / 25.0 - 3600.0;
+        let ours = s.playing.as_ref().map_or(f64::NAN, |p| p.secs);
+        println!("Show Master {theirs:.3}  Maestro {ours:.3}  {}", s.tc.state);
+        worst = worst.max((theirs - ours).abs());
+    }
+    println!("largest difference {worst:.3} s (the state is read in frames)");
+    assert!(worst < 0.1, "{worst}");
+    cmd(serde_json::json!({"cmd": "tc_stop"}));
+    let s = status(&mut r, |s| s.playing.is_none());
+    println!("after tc_stop: {}", s.tc.state);
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}

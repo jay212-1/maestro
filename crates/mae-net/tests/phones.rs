@@ -107,3 +107,40 @@ async fn phones_learn_the_time_and_are_listed() {
     }
     panic!("still connected");
 }
+
+#[tokio::test]
+async fn commands_come_over_http_when_allowed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let net = server().await;
+    let (tx, rx) = std::sync::mpsc::channel();
+    net.set_commands(tx);
+    let get = |path: &'static str| {
+        let port = net.port();
+        async move {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).await.unwrap();
+            answer.lines().next().unwrap_or_default().to_string()
+        }
+    };
+    assert!(get("/api/v1/start?song=2").await.contains("403"));
+    net.set_allow(mae_net::remote::Allow {
+        on: true,
+        from: vec!["10.9.9.9".into()],
+    });
+    assert!(get("/api/v1/start?song=2").await.contains("200"));
+    assert!(get("/api/v1/stop").await.contains("200"));
+    assert!(get("/api/v1/explode").await.contains("404"));
+    let got: Vec<_> = rx.try_iter().collect();
+    assert_eq!(
+        got,
+        [
+            mae_core::ipc::ToEngine::Start { number: 2 },
+            mae_core::ipc::ToEngine::Stop
+        ]
+    );
+}

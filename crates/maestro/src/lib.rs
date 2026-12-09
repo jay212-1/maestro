@@ -6,6 +6,7 @@ mod app_edit;
 mod app_phones;
 mod app_show;
 mod app_start;
+mod app_sync;
 mod open_files;
 mod say;
 pub mod settings;
