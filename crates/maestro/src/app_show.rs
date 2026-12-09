@@ -9,6 +9,13 @@ use mae_core::show::Song;
 
 fn title(s: Option<&Song>) -> String {
     match s {
+        Some(s) if s.title.is_empty() && s.is_text() => s
+            .text
+            .lines()
+            .next()
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or("Text")
+            .into(),
         Some(s) if s.title.is_empty() => "Untitled song".into(),
         Some(s) => s.title.clone(),
         None => String::new(),
@@ -82,6 +89,9 @@ impl App {
             for (i, s) in doc.show.songs.iter().enumerate() {
                 let on = selected == Some(s.id);
                 let mut t = RichText::new(format!("{}  {}", i + 1, title(Some(s)))).size(16.0);
+                if s.is_text() {
+                    t = t.italics().color(theme::MUTED);
+                }
                 if playing == Some(s.id) {
                     t = t.color(theme::OK).strong();
                 }
@@ -204,6 +214,31 @@ impl App {
             egui::Label::new(RichText::new(t).size(size * unit).strong().color(c)).truncate()
         };
         let next = self.song(self.status.selected);
+        if let (None, Some(s)) = (&self.status.playing, next.filter(|s| s.is_text())) {
+            ui.add_space(12.0 * unit);
+            ui.vertical_centered(|ui| {
+                ui.add(big("ON THE SCREEN".into(), 4.0, theme::MUTED));
+                ui.add_space(2.0 * unit);
+                let t = if s.text.trim().is_empty() {
+                    "(no text)"
+                } else {
+                    s.text.trim()
+                };
+                ui.label(
+                    RichText::new(t)
+                        .size(7.0 * unit)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.add_space(3.0 * unit);
+                ui.label(
+                    RichText::new("GO moves on to the next entry")
+                        .size(16.0)
+                        .color(theme::MUTED),
+                );
+            });
+            return;
+        }
         let Some(p) = &self.status.playing else {
             ui.add_space(18.0 * unit);
             ui.vertical_centered(|ui| {

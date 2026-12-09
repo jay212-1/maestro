@@ -21,10 +21,15 @@ pub(crate) fn mmss(secs: f64) -> String {
 }
 
 fn title(s: &Song) -> &str {
-    if s.title.is_empty() {
-        "Untitled song"
-    } else {
-        &s.title
+    match (s.title.is_empty(), s.is_text()) {
+        (false, _) => &s.title,
+        (true, false) => "Untitled song",
+        (true, true) => s
+            .text
+            .lines()
+            .next()
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or("Text"),
     }
 }
 
@@ -75,6 +80,26 @@ impl App {
                     );
                     edit = Some(id);
                 }
+                if ui
+                    .button("Add text")
+                    .on_hover_text(
+                        "Text for the conductor screen, e.g. for the host, between songs",
+                    )
+                    .clicked()
+                {
+                    let id = before.next_id();
+                    let at = songs.iter().position(|s| Some(s.id) == edit);
+                    let at = at.map_or(songs.len(), |i| i + 1);
+                    songs.insert(
+                        at,
+                        Song {
+                            id,
+                            kind: mae_core::show::Kind::Text,
+                            ..Song::default()
+                        },
+                    );
+                    edit = Some(id);
+                }
             });
         });
         let at = songs.iter().position(|s| Some(s.id) == edit);
@@ -112,6 +137,9 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (i, s) in songs.iter().enumerate() {
                 let mut t = RichText::new(format!("{}  {}", i + 1, title(s)));
+                if s.is_text() {
+                    t = t.italics().color(theme::MUTED);
+                }
                 if playing == Some(s.id) {
                     t = t.color(theme::OK);
                 }
@@ -149,9 +177,9 @@ impl App {
         let mut voice = self.settings.voice;
         let tc_edit = &mut self.tc_edit;
         let rate = doc.show.rate;
-        let show_screen = doc.show.screen;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             match doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
+                Some(song) if song.is_text() => crate::app_screen::text_entry(ui, song),
                 Some(song) => {
                     // Not under the fingers of someone typing a number.
                     let idle = ui.ctx().memory(|m| m.focused().is_none())
@@ -164,7 +192,6 @@ impl App {
                     crate::app_sync::song_timecode(ui, song, rate, tc_edit);
                     tempo_table(ui, song, &mut self.taps);
                     cue_table(ui, song, &busy, &mut voice, &mut acts);
-                    crate::app_screen::song_screen(ui, song, show_screen);
                 }
                 None => show_settings(ui, &mut doc.show),
             }

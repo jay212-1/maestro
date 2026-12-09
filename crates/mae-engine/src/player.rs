@@ -346,6 +346,11 @@ impl Player {
         let Some(song) = self.selected.and_then(|id| self.show.song(id)).cloned() else {
             return;
         };
+        // A text has no click: GO moves on to what comes after it.
+        if song.is_text() {
+            self.step(1);
+            return;
+        }
         // A second press must not start the song over.
         if self.playing.as_ref().is_some_and(|p| p.song.id == song.id) {
             return;

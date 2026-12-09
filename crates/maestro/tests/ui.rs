@@ -386,10 +386,10 @@ fn timecode_start_settings_and_panic() {
     assert!(sent(&mut h).contains(&ToEngine::Resume));
 }
 
-/// The conductor screen in each layout, at a few moments, wide and 4:3.
+/// The conductor screen at a few moments, wide and 4:3, and a text.
 #[test]
 fn conductor_screen_pictures() {
-    use mae_core::show::{Layout, Screen};
+    use mae_core::show::Screen;
     let Some(dir) = std::env::var_os("MAESTRO_SHOTS").map(PathBuf::from) else {
         return;
     };
@@ -402,7 +402,6 @@ fn conductor_screen_pictures() {
             Cue {
                 bar: 3,
                 text: "Verse".into(),
-                color: "blue".into(),
                 ..Cue::default()
             },
             Cue {
@@ -411,75 +410,106 @@ fn conductor_screen_pictures() {
                 color: "orange".into(),
                 ..Cue::default()
             },
-            Cue {
-                bar: 17,
-                text: "Bridge".into(),
-                color: "purple".into(),
-                ..Cue::default()
-            },
         ],
         ..Song::default()
     };
     let time = mae_core::tempo::Timeline::new(&song);
-    // Count-in, in the lead to the chorus, just after it.
-    let moments = [("count", 0.6), ("lead", 16.9), ("punch", 18.05)];
-    for layout in Layout::ALL {
-        for (name, secs) in moments {
-            for (shape, size) in [
-                ("wide", egui::vec2(960.0, 540.0)),
-                ("4-3", egui::vec2(800.0, 600.0)),
-            ] {
-                let screen = Screen {
-                    layout,
-                    ..Screen::default()
-                };
-                let scene = mae_view::scene(&song, &time, screen, Some(secs));
-                let mut h = Harness::builder()
-                    .with_size(size)
-                    .wgpu()
-                    .build_ui(move |ui| {
-                        mae_view::paint(ui.painter(), ui.ctx().content_rect(), &scene);
-                    });
-                h.run();
-                let file = format!("screen-{layout:?}-{name}-{shape}.png").to_lowercase();
-                h.render().unwrap().save(dir.join(file)).unwrap();
-            }
+    let only = |p, c, s| Screen {
+        position: p,
+        cue: c,
+        streamer: s,
+    };
+    let scenes = [
+        (
+            "count",
+            mae_view::scene(&song, &time, Screen::default(), 0.6),
+        ),
+        (
+            "lead",
+            mae_view::scene(&song, &time, Screen::default(), 16.9),
+        ),
+        (
+            "punch",
+            mae_view::scene(&song, &time, Screen::default(), 18.03),
+        ),
+        (
+            "cue-only",
+            mae_view::scene(&song, &time, only(false, true, true), 16.9),
+        ),
+        (
+            "beat-only",
+            mae_view::scene(&song, &time, only(true, false, false), 16.9),
+        ),
+        (
+            "text",
+            mae_view::text("Thank you, Hamburg!\nNext: Midnight Train"),
+        ),
+    ];
+    for (name, scene) in scenes {
+        for (shape, size) in [
+            ("wide", egui::vec2(960.0, 540.0)),
+            ("4-3", egui::vec2(800.0, 600.0)),
+        ] {
+            let s = scene.clone();
+            let mut h = Harness::builder()
+                .with_size(size)
+                .wgpu()
+                .build_ui(move |ui| {
+                    mae_view::paint(ui.painter(), ui.ctx().content_rect(), &s);
+                });
+            h.run();
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("screen-{name}-{shape}.png")))
+                .unwrap();
         }
     }
 }
 
 #[test]
-fn conductor_layouts_and_monitor() {
-    use mae_core::show::{Layout, Size};
+fn conductor_switches_texts_and_monitor() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
     concert(&mut h, dir.path());
-    // The show's layout.
+    // What shows during songs.
     h.state_mut().edit = None;
     settle(&mut h);
-    h.get_by_label("Side by side").click();
+    h.get_by_label("Streamer into each cue").click();
     settle(&mut h);
     h.get_by_label("Conductor screen").scroll_to_me();
     settle(&mut h);
     shot(&mut h, "show-screen");
     let screen = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().show.screen;
-    assert_eq!(screen(&h).layout, Layout::Split);
-    // A song of its own: starts as the show's.
+    assert!(!screen(&h).streamer && screen(&h).position && screen(&h).cue);
+    // A text entry after song 2.
     h.state_mut().edit = Some(2);
     settle(&mut h);
-    h.get_by_label("Own layout for this song").click();
+    h.get_by_label("Add text").click();
     settle(&mut h);
-    let song =
-        |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().show.song(2).unwrap().screen;
-    assert_eq!(song(&h).map(|s| s.layout), Some(Layout::Split));
-    h.get_by_label("Big beat").click();
+    let field = h.get_by_label("Text on the conductor screen");
+    field.click();
+    field.type_text("Thank you!");
     settle(&mut h);
-    assert_eq!(song(&h).map(|s| s.layout), Some(Layout::Beat));
-    assert_eq!(screen(&h).layout, Layout::Split);
-    h.get_by_label("Own layout for this song").click();
+    shot(&mut h, "text-entry");
+    let doc = h.state().doc.as_ref().unwrap();
+    let names: Vec<_> = doc
+        .show
+        .songs
+        .iter()
+        .map(|s| (s.is_text(), s.text.clone()))
+        .collect();
+    assert_eq!(names[2], (true, "Thank you!".to_string()));
+    let id = doc.show.songs[2].id;
+    // Selected in SHOW mode: on the screen.
+    h.get_by_label("SHOW").click();
+    h.state_mut().status.selected = Some(id);
     settle(&mut h);
-    assert_eq!(song(&h), None);
-    assert_eq!(screen(&h).streamer, Size::M);
+    shot(&mut h, "show-text");
+    assert!(h.query_by_label("Thank you!").is_some());
+    h.get_by_label("EDIT").click();
+    settle(&mut h);
+    h.get_by_label("Leave show mode").click();
+    settle(&mut h);
     // The monitor.
     h.state_mut().displays = vec![
         maestro::app_screen::Disp {
@@ -505,7 +535,6 @@ fn conductor_layouts_and_monitor() {
     settle(&mut h);
     h.get_by_label("Stage TV (1920×1080, 60 Hz)").click();
     settle(&mut h);
-    shot(&mut h, "screen-settings");
     assert_eq!(
         h.state().settings.screen.display.as_deref(),
         Some("Stage TV")

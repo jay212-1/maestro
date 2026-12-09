@@ -35,3 +35,5 @@
 - 2026-12-09: Countdowns: bis zum nächsten Cue (Takte, im Vorlauf Beats), Vorzähler 4-3-2-1, Restzeit des Songs.
 - 2026-12-09: Der Conductor Screen wird im Fenster-Prozess gezeichnet (`mae-view`, später auch für NDI). Das Fenster nimmt als Songstart den frühesten, den die letzten 20 Statusmeldungen ergeben (Meldungen kommen nur verspätet an), und zeichnet ein Bild plus Monitor-Verzögerung voraus.
 - 2026-12-09: Ausgabefenster nach Lanterns Muster (Monitorliste über winit, randlos auf macOS, `platform.rs` kopiert). Monitor und Verzögerung gehören zum Rechner.
+- 2026-12-09: Conductor Screen vereinfacht (ersetzt die Layouts vom selben Tag): schwarz, nur Takt.Beat, Cue und Streamer, jedes pro Show abschaltbar. Streamer wie beim Filmscoring: senkrechte Linie über die ganze Höhe, links nach rechts über den Vorlauf des Cues, weißer Punch am Cue. Kein Song und kein Text: schwarz.
+- 2026-12-09: Text-Einträge in der Setlist (Moderation). Der Text füllt den Screen, solange der Eintrag ausgewählt ist und kein Song läuft. GO darauf springt nur zum nächsten Eintrag, startet nichts.

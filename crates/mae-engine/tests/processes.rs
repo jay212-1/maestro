@@ -532,3 +532,39 @@ fn statuses_arrive_soon_enough_for_the_screen() {
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
+
+#[test]
+fn go_on_a_text_moves_on_without_a_sound() {
+    use mae_core::show::{Kind, Show, Song};
+    let e = engine();
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    let text = Song {
+        id: 1,
+        kind: Kind::Text,
+        text: "Welcome".into(),
+        ..Song::default()
+    };
+    let song = Song {
+        id: 2,
+        title: "A".into(),
+        ..Song::default()
+    };
+    let show = Show {
+        songs: vec![text, song],
+        ..Show::default()
+    };
+    send(
+        &mut w,
+        &ToEngine::Load {
+            show: Box::new(show),
+            dir: PathBuf::from("/nowhere"),
+        },
+    );
+    status(&mut r, |s| s.selected == Some(1));
+    send(&mut w, &ToEngine::Go);
+    let s = status(&mut r, |s| s.selected == Some(2));
+    assert!(s.playing.is_none());
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}

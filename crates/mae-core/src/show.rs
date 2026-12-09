@@ -22,7 +22,7 @@ pub struct Show {
     pub click: Click,
     /// Of the timecode that starts the songs.
     pub rate: FrameRate,
-    /// The conductor screen, unless a song has its own.
+    /// What the conductor screen shows during songs.
     pub screen: Screen,
     pub songs: Vec<Song>,
 }
@@ -101,8 +101,9 @@ pub struct Song {
     /// Where its first click is on the timecode; none: started by GO.
     pub tc_start: Option<Timecode>,
     pub on_loss: OnLoss,
-    /// Its own conductor screen; `None`: the show's.
-    pub screen: Option<Screen>,
+    pub kind: Kind,
+    /// For [`Kind::Text`]: what the conductor screen shows.
+    pub text: String,
 }
 
 /// What happens when the timecode stays away during the song.
@@ -129,7 +130,8 @@ impl Default for Song {
             cues: Vec::new(),
             tc_start: None,
             on_loss: OnLoss::Stop,
-            screen: None,
+            kind: Kind::Song,
+            text: String::new(),
         }
     }
 }
@@ -224,121 +226,41 @@ impl Show {
     }
 }
 
-/// How the conductor screen is arranged.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Layout {
-    /// Everything in rows.
-    #[default]
-    Stack,
-    /// Position left, cues right (wide screens; rows on 4:3 and 5:4).
-    Split,
-    /// The beat as large as possible.
-    Beat,
-}
-
-impl Layout {
-    pub const ALL: [Layout; 3] = [Layout::Stack, Layout::Split, Layout::Beat];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Layout::Stack => "Rows",
-            Layout::Split => "Side by side",
-            Layout::Beat => "Big beat",
-        }
-    }
-}
-
-/// How large a part of the conductor screen is.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Size {
-    Off,
-    S,
-    #[default]
-    M,
-    L,
-}
-
-impl Size {
-    pub const ALL: [Size; 4] = [Size::Off, Size::S, Size::M, Size::L];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Size::Off => "Off",
-            Size::S => "S",
-            Size::M => "M",
-            Size::L => "L",
-        }
-    }
-
-    /// Height of its row, relative.
-    pub fn weight(self) -> f32 {
-        match self {
-            Size::Off => 0.0,
-            Size::S => 1.0,
-            Size::M => 1.6,
-            Size::L => 2.4,
-        }
-    }
-}
-
-/// The conductor screen: a layout and its parts.
+/// What the conductor screen shows during a song. Everything else is black.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Screen {
-    pub layout: Layout,
-    pub title: Size,
-    /// BPM and time signature.
-    pub tempo: Size,
-    pub time_left: Size,
-    /// Bar and beat as numbers.
-    pub position: Size,
-    /// A field per beat of the bar.
-    pub beats: Size,
-    pub cue: Size,
-    /// The next cue and how far it is.
-    pub next: Size,
-    /// The bar that runs into the next cue.
-    pub streamer: Size,
-    /// The whole song with its cues.
-    pub song_bar: Size,
-    /// 4, 3, 2, 1 during the count-in.
-    pub count_in: Size,
+    /// Bar and beat, e.g. 17.3.
+    pub position: bool,
+    /// The text of the cue reached last.
+    pub cue: bool,
+    /// The line that runs into a cue, and the flash at it.
+    pub streamer: bool,
 }
 
 impl Default for Screen {
     fn default() -> Self {
         Screen {
-            layout: Layout::Stack,
-            title: Size::S,
-            tempo: Size::S,
-            time_left: Size::S,
-            position: Size::L,
-            beats: Size::M,
-            cue: Size::M,
-            next: Size::M,
-            streamer: Size::M,
-            song_bar: Size::S,
-            count_in: Size::L,
+            position: true,
+            cue: true,
+            streamer: true,
         }
     }
 }
 
-impl Screen {
-    /// The parts, for settings pages.
-    pub fn parts(&mut self) -> [(&'static str, &mut Size); 10] {
-        [
-            ("Song title", &mut self.title),
-            ("Tempo", &mut self.tempo),
-            ("Time left", &mut self.time_left),
-            ("Bar and beat", &mut self.position),
-            ("Beat fields", &mut self.beats),
-            ("Cue", &mut self.cue),
-            ("Next cue", &mut self.next),
-            ("Streamer", &mut self.streamer),
-            ("Song bar", &mut self.song_bar),
-            ("Count-in", &mut self.count_in),
-        ]
+/// What an entry of the setlist is.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Song,
+    /// No click: its text fills the conductor screen while it is selected
+    /// (e.g. for the host).
+    Text,
+}
+
+impl Song {
+    pub fn is_text(&self) -> bool {
+        self.kind == Kind::Text
     }
 }

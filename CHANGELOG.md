@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Conductor screen, simpler: black, with bar and beat, the cue, and a streamer as on a scoring stage
+  (a line across the whole screen into the cue, a white punch at it). Each can be switched off per
+  show. The layouts and sizes of 0.5.0 are gone.
+- Text entries in the setlist (e.g. for the host): while one is selected and no song plays, its text
+  fills the conductor screen. GO on a text entry moves on to the next entry.
+
 ## 0.5.0
 
 - Conductor screen on a monitor of its own: song, tempo, time left, bar and beat, a field per beat,

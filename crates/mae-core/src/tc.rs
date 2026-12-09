@@ -28,6 +28,7 @@ pub fn spans(show: &Show) -> Vec<Span> {
     let mut all: Vec<Span> = show
         .songs
         .iter()
+        .filter(|s| !s.is_text())
         .filter_map(|s| {
             let start = tc_secs(s.tc_start?, show.rate);
             Some(Span {
@@ -61,6 +62,7 @@ pub fn overlaps(show: &Show) -> Vec<(Id, Id)> {
         .songs
         .iter()
         .filter(|s| s.bars > 0)
+        .filter(|s| !s.is_text())
         .filter_map(|s| {
             let start = tc_secs(s.tc_start?, show.rate);
             Some((start, start + Timeline::new(s).end, s.id))

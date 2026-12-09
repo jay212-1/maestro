@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::theme;
 use egui::{ComboBox, DragValue, RichText, Ui};
 use mae_core::ipc::Playing;
-use mae_core::show::{Id, Layout, Screen, Show, Size, Song};
+use mae_core::show::{Id, Screen, Show, Song};
 use mae_core::tempo::Timeline;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -187,17 +187,24 @@ impl App {
             .find(|(_, d)| d.name == *name)
     }
 
-    /// What the screen shows at `at` (also for the preview).
-    fn scene_now(&mut self, at: Instant) -> Option<mae_view::Scene> {
-        let doc = self.doc.as_ref()?;
-        let playing = self.status.playing.as_ref().map(|p| p.song);
-        let song = playing
-            .or(self.status.selected)
-            .and_then(|id| doc.show.song(id))?;
-        let screen = song.screen.unwrap_or(doc.show.screen);
-        let secs = playing.and_then(|_| self.clock.secs(at));
-        let time = self.shown.get(song);
-        Some(mae_view::scene(song, time, screen, secs))
+    /// What the screen shows at `at`: the song playing, or the text
+    /// entry selected, or nothing.
+    fn scene_now(&mut self, at: Instant) -> mae_view::Scene {
+        let Some(doc) = self.doc.as_ref() else {
+            return mae_view::Scene::default();
+        };
+        if let Some(p) = &self.status.playing {
+            let (Some(song), Some(secs)) = (doc.show.song(p.song), self.clock.secs(at)) else {
+                return mae_view::Scene::default();
+            };
+            let screen = doc.show.screen;
+            let time = self.shown.get(song);
+            return mae_view::scene(song, time, screen, secs);
+        }
+        match self.status.selected.and_then(|id| doc.show.song(id)) {
+            Some(s) if s.is_text() => mae_view::text(&s.text),
+            _ => mae_view::Scene::default(),
+        }
     }
 
     /// For the status bar.
@@ -263,12 +270,7 @@ impl App {
             |ui, _| {
                 let rect = ui.ctx().content_rect();
                 let painter = ui.ctx().layer_painter(egui::LayerId::background());
-                match &scene {
-                    Some(s) => mae_view::paint(&painter, rect, s),
-                    None => {
-                        painter.rect_filled(rect, 0.0, mae_view::BG);
-                    }
-                }
+                mae_view::paint(&painter, rect, &scene);
                 ui.ctx().set_cursor_icon(egui::CursorIcon::None);
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     closed = true;
@@ -313,7 +315,7 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
-                ui.label("These settings belong to this computer. The layout is set in the show settings.");
+                ui.label("These settings belong to this computer. What the screen shows is set in the show settings.");
                 ui.add_space(6.0);
                 let shown = match &s.display {
                     None => "Off".to_string(),
@@ -356,61 +358,23 @@ impl App {
     }
 }
 
-/// A small screen of `aspect`, showing `song` at a moment with a cue
-/// coming (or `scene`, while it plays).
-pub(crate) fn preview(ui: &mut Ui, screen: Screen, song: Option<&Song>, width: f32, aspect: f32) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(width, width / aspect), egui::Sense::hover());
-    let Some(song) = song else {
-        ui.painter().rect_filled(r, 0.0, mae_view::BG);
-        return;
-    };
+/// A small screen showing `scene`.
+pub(crate) fn preview(ui: &mut Ui, scene: &mae_view::Scene, width: f32) {
+    let (r, _) =
+        ui.allocate_exact_size(egui::vec2(width, width * 9.0 / 16.0), egui::Sense::hover());
+    mae_view::paint(ui.painter(), r, scene);
+}
+
+/// `song` in the lead of its first cue (or a bar in).
+fn song_preview(song: &Song, screen: Screen) -> mae_view::Scene {
     let time = Timeline::new(song);
-    // In the lead of the first cue, or a bar in.
     let secs = time
         .cues
         .first()
         .map(|c| c.say + (c.t - c.say) * 0.6)
         .or(time.beats.iter().find(|b| b.bar == 1).map(|b| b.t + 0.01))
         .unwrap_or(0.0);
-    let scene = mae_view::scene(song, &time, screen, Some(secs));
-    mae_view::paint(ui.painter(), r, &scene);
-}
-
-/// The layout and its parts.
-pub(crate) fn screen_editor(ui: &mut Ui, screen: &mut Screen, id: &str) {
-    ui.horizontal(|ui| {
-        ui.label("Layout");
-        for l in Layout::ALL {
-            ui.selectable_value(&mut screen.layout, l, l.label());
-        }
-    });
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([12.0, 4.0])
-        .show(ui, |ui| {
-            for (name, size) in screen.parts() {
-                ui.label(name);
-                ui.horizontal(|ui| {
-                    for s in Size::ALL {
-                        ui.selectable_value(size, s, s.label());
-                    }
-                });
-                ui.end_row();
-            }
-        });
-}
-
-/// The editor, and next to it how it looks.
-fn with_previews(ui: &mut Ui, screen: Screen, song: Option<&Song>, edit: impl FnOnce(&mut Ui)) {
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| edit(ui));
-        ui.add_space(24.0);
-        ui.vertical(|ui| {
-            preview(ui, screen, song, 320.0, 16.0 / 9.0);
-            ui.add_space(8.0);
-            preview(ui, screen, song, 240.0, 4.0 / 3.0);
-        });
-    });
+    mae_view::scene(song, &time, screen, secs)
 }
 
 /// In the show settings.
@@ -421,36 +385,56 @@ pub(crate) fn show_screen(ui: &mut Ui, show: &mut Show) {
             .strong()
             .color(theme::BRAND),
     );
-    let mut screen = show.screen;
-    with_previews(ui, show.screen, show.songs.first(), |ui| {
-        screen_editor(ui, &mut screen, "show_screen");
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new("During songs:").color(theme::MUTED));
+            let s = &mut show.screen;
+            ui.checkbox(&mut s.position, "Bar and beat");
+            ui.checkbox(&mut s.cue, "Cue");
+            ui.checkbox(&mut s.streamer, "Streamer into each cue");
+            ui.label(
+                RichText::new(
+                    "Text entries of the setlist fill the screen.\nOtherwise it stays black.",
+                )
+                .small()
+                .color(theme::MUTED),
+            );
+        });
+        ui.add_space(24.0);
+        let song = show
+            .songs
+            .iter()
+            .find(|s| !s.is_text() && !s.cues.is_empty());
+        let scene = song
+            .map(|s| song_preview(s, show.screen))
+            .unwrap_or_default();
+        preview(ui, &scene, 320.0);
     });
-    show.screen = screen;
 }
 
-/// In the song editor.
-pub(crate) fn song_screen(ui: &mut Ui, song: &mut Song, show: Screen) {
-    ui.add_space(14.0);
+/// The editor of a text entry.
+pub(crate) fn text_entry(ui: &mut Ui, song: &mut Song) {
+    let l = ui.label("Name in the setlist");
+    ui.add(egui::TextEdit::singleline(&mut song.title).desired_width(420.0))
+        .labelled_by(l.id);
+    ui.add_space(8.0);
+    let l = ui.label("Text on the conductor screen");
+    ui.add(
+        egui::TextEdit::multiline(&mut song.text)
+            .desired_width(420.0)
+            .desired_rows(4)
+            .font(egui::TextStyle::Heading),
+    )
+    .labelled_by(l.id);
     ui.label(
-        RichText::new("Conductor screen")
-            .strong()
-            .color(theme::BRAND),
+        RichText::new(
+            "Shown while this entry is selected and no song plays. GO moves on to the next entry.",
+        )
+        .small()
+        .color(theme::MUTED),
     );
-    let shown = song.clone();
-    let mut own = song.screen;
-    with_previews(ui, own.unwrap_or(show), Some(&shown), |ui| {
-        let mut on = own.is_some();
-        if ui.checkbox(&mut on, "Own layout for this song").changed() {
-            own = on.then_some(own.unwrap_or(show));
-        }
-        match &mut own {
-            Some(s) => screen_editor(ui, s, "song_screen"),
-            None => {
-                ui.label(RichText::new("As in the show settings.").color(theme::MUTED));
-            }
-        }
-    });
-    song.screen = own;
+    ui.add_space(8.0);
+    preview(ui, &mae_view::text(&song.text), 420.0);
 }
 
 #[cfg(test)]
