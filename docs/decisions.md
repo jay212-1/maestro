@@ -30,3 +30,8 @@
 - 2026-12-09: RTP-MIDI-Sitzung „Maestro“ auf Port 5010 (Show Master 5004, Lantern 5008). Timecode- und Fernsteuerungs-Einstellungen gehören zum Rechner (`sync.json`), die Bildrate zur Show.
 - 2026-12-09: Fernsteuerung per HTTP (Port 7480) und OSC (UDP 7481) ist aus, bis man sie einschaltet; optional nur von bestimmten Adressen, dieser Rechner darf immer. Befehle sind doppelt harmlos (`start?song=3` startet Song 3 nicht neu).
 - 2026-12-09: PANIC erscheint nur, wenn eine Timecode-Quelle eingestellt ist; ohne Timecode wäre es dasselbe wie STOP.
+- 2026-12-09: Conductor Screen: drei feste Vorlagen (Zeilen, nebeneinander, großer Beat), jeder Baustein aus oder S/M/L. Layout pro Show, pro Song überschreibbar. „Nebeneinander“ wird auf 4:3 und 5:4 zu Zeilen.
+- 2026-12-09: „Durchlaufende Balken“ = Streamer: Er läuft über den Vorlauf des nächsten Cues (dieselben Beats wie bei der Ansage) und blitzt beim Cue. Dazu eine Song-Leiste mit allen Cues.
+- 2026-12-09: Countdowns: bis zum nächsten Cue (Takte, im Vorlauf Beats), Vorzähler 4-3-2-1, Restzeit des Songs.
+- 2026-12-09: Der Conductor Screen wird im Fenster-Prozess gezeichnet (`mae-view`, später auch für NDI). Das Fenster nimmt als Songstart den frühesten, den die letzten 20 Statusmeldungen ergeben (Meldungen kommen nur verspätet an), und zeichnet ein Bild plus Monitor-Verzögerung voraus.
+- 2026-12-09: Ausgabefenster nach Lanterns Muster (Monitorliste über winit, randlos auf macOS, `platform.rs` kopiert). Monitor und Verzögerung gehören zum Rechner.

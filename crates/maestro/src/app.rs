@@ -61,6 +61,13 @@ pub struct App {
     /// The audio window is open.
     pub audio: Option<AudioSettings>,
     pub phones_open: bool,
+    pub displays: Vec<crate::app_screen::Disp>,
+    pub(crate) displays_at: Option<std::time::Instant>,
+    pub(crate) clock: crate::app_screen::ViewClock,
+    pub(crate) shown: crate::app_screen::Shown,
+    pub(crate) screen_started: Option<std::time::Instant>,
+    pub(crate) screen_open: bool,
+    pub(crate) frames: crate::app_screen::FrameMeter,
     pub(crate) sync: Option<crate::app_sync::SyncWindow>,
     pub(crate) tc_edit: crate::app_sync::TcEdit,
     /// Which address the QR code shows.
@@ -96,6 +103,13 @@ impl App {
             edit: None,
             audio: None,
             phones_open: false,
+            displays: Vec::new(),
+            displays_at: None,
+            clock: Default::default(),
+            shown: Default::default(),
+            screen_started: None,
+            screen_open: false,
+            frames: Default::default(),
             sync: None,
             tc_edit: Default::default(),
             url: 0,
@@ -346,7 +360,9 @@ impl App {
     /// Per frame, before drawing.
     pub fn logic(&mut self, ctx: &egui::Context) {
         if let Some(l) = &self.link {
-            self.status = l.status();
+            let (status, at) = l.status_at();
+            self.status = status;
+            self.clock.observe(self.status.playing.as_ref(), at);
         }
         self.take_spoken();
         let editable = self.mode == Mode::Edit;
@@ -495,7 +511,9 @@ impl App {
             self.audio_window(ui.ctx());
             self.check_window(ui.ctx());
             self.sync_window(ui.ctx());
+            self.screen_settings(ui.ctx());
         }
+        self.screen_window(ui.ctx());
         self.phones_window(ui.ctx());
         self.ask_window(ui.ctx());
     }
@@ -539,6 +557,7 @@ impl App {
                             self.audio = None;
                             self.check = None;
                             self.sync = None;
+                            self.screen_open = false;
                             self.seen_selected = None;
                         }
                         Mode::Show => {}
@@ -553,6 +572,9 @@ impl App {
                         Some(_) => None,
                         None => Some(self.status.settings.clone()),
                     };
+                }
+                if ui.button("Screen").clicked() {
+                    self.toggle_screen();
                 }
                 if ui.button("Timecode").clicked() {
                     self.toggle_sync();
@@ -625,6 +647,10 @@ impl App {
                 }
             };
             ui.label(RichText::new(text).small().color(color));
+            if let Some((text, color)) = self.screen_line() {
+                ui.separator();
+                ui.label(RichText::new(text).small().color(color));
+            }
             if let Some((text, color)) = self.tc_line() {
                 ui.separator();
                 ui.label(RichText::new(text).small().color(color));

@@ -54,8 +54,8 @@ pub(crate) struct Play {
     time: Timeline,
     pub(crate) score: Arc<Score>,
     rate: u32,
-    /// For the phones: new at every start.
-    key: u64,
+    /// For the phones and the screen: new at every start and move.
+    pub(crate) key: u64,
     /// The first click, on the output's clock and on the computer's.
     pub(crate) start: i64,
     pub(crate) start_at: Instant,
@@ -69,7 +69,7 @@ pub struct Player {
     /// False: never open a device (tests).
     audio: bool,
     pub(crate) net: Option<Net>,
-    starts: u64,
+    pub(crate) starts: u64,
     pub(crate) sync: SyncSettings,
     pub(crate) input: Option<Input>,
     pub(crate) heard: Receiver<Heard>,
@@ -625,6 +625,7 @@ impl Player {
             };
             Playing {
                 song: p.song.id,
+                key: p.key,
                 title: p.song.title.clone(),
                 secs,
                 length: p.time.end,

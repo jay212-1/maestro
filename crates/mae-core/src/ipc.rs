@@ -218,6 +218,8 @@ pub struct Device {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Playing {
     pub song: Id,
+    /// New whenever the song starts or moves.
+    pub key: u64,
     pub title: String,
     /// Negative until the first click.
     pub secs: f64,

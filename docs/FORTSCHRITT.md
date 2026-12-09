@@ -6,7 +6,7 @@
 | b – Tempo-Map, Click-Engine, Audio-Out, Ansagen | fertig (0.2.0, 2026-12-08) |
 | b2 – Bluetooth-Prototyp, Sync Check | gebaut (0.3.0, 2026-12-08), Messung mit echten Handys offen: `B2-TEST.md` |
 | c – Timecode, Show Master | fertig (0.4.0, 2026-12-09), LTC nur mit künstlichem Signal geprüft |
-| d – Conductor Screen | offen |
+| d – Conductor Screen | gebaut (0.5.0, 2026-12-09), mit echtem zweitem Monitor noch nicht geprüft |
 | e – Handys | offen |
 | f – NDI, Blueprint | offen |
 | g – Härtung, Release | offen |
@@ -73,3 +73,18 @@ Offen:
 - Startet Maestros Engine neu, verbindet sich Show Master erst nach einigen Sekunden wieder (im Test bis
   etwa 30 s, wenn die alte Verbindung kein BYE bekam). Abhilfe in Maestro: unter „Connect“ selbst verbinden.
 - Clickgenauigkeit gegen Show Masters Audio nicht in Samples gemessen (nur Positionsanzeige).
+
+## d – geprüft auf macOS (Intel)
+
+- Alle drei Layouts als Bilder geprüft, 16:9 und 4:3, im Vorzähler, im Vorlauf eines Cues und beim Cue.
+- Uhr des Fensters gegen die echte Engine (TCP): Statusmeldungen kommen bis zu 12 ms verspätet an (Median 6 ms);
+  der Songstart, den das Fenster daraus nimmt, schwankt um höchstens 1,5 ms. Ein Bild sind 16,7 ms.
+- Automatisch: Vorzähler, Abstand zum Cue, Streamer, Blitz, Layout-Editor, Song mit eigenem Layout, Monitorwahl.
+
+Offen:
+
+- **Mit einem echten zweiten Monitor noch nicht geprüft**: ob das Fenster dort sauber erscheint und die volle Bildrate
+  schafft. Die Statusleiste zeigt die Bildrate und das längste Bild, sobald ein Song läuft.
+- „Höchstens 1 Bild Versatz“ ist für die Uhr belegt, nicht fürs Licht aus dem Monitor. Prüfen: Handy-Zeitlupe auf
+  Lautsprecher und Monitor, dann „The monitor shows the picture late by“ einstellen.
+- Ändert man einen Song in EDIT, während er läuft, zeigt der Screen schon die Änderung, der Click erst beim nächsten Start.

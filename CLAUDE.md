@@ -30,6 +30,8 @@ there). No release without Jan's go-ahead.
   `MAESTRO_CONFIG_DIR` (`paths.rs`).
 - `crates/mae-audio` – the click: `score.rs` (a song as sample positions), `render.rs` (the audio
   thread: no allocation, no locks), `output.rs` (the device, or a silent clock).
+- `crates/mae-view` – the conductor screen: `scene.rs` (what it shows at a moment), `paint.rs` (drawing it
+  with egui, for the monitor and later NDI).
 - `crates/mae-net` – the click on phones: web server, and the page (`phone.html`); `remote.rs`:
   commands over HTTP and OSC.
 - `crates/sm-timecode`, `sm-rtpmidi`, `sm-mdns` – copies from Show Master / Lantern, left as they are.
@@ -37,7 +39,8 @@ there). No release without Jan's go-ahead.
 - `crates/mae-engine` – `player.rs` (the transport, a thread of its own), `player_tc.rs` (following timecode), `timecode.rs` (MTC / LTC in), `server.rs` (the engine process, restarts a vanished window), `link.rs` (the
   window's side, restarts a vanished engine), `log.rs`.
 - `crates/maestro` – the one program: the egui window, or with `--engine` the engine. `app_edit.rs`,
-  `app_show.rs`: the two modes; `app_sync.rs`: timecode and remote control; `say.rs`: announcements; `theme.rs` has the suite colours; `open_files*.rs` are copies from Pulse.
+  `app_show.rs`: the two modes; `app_sync.rs`: timecode and remote control; `app_screen.rs`: the conductor screen
+  window and its layout editor; `platform.rs` is a copy from Lantern; `say.rs`: announcements; `theme.rs` has the suite colours; `open_files*.rs` are copies from Pulse.
 - One program for all processes: launcher and installers handle one program per app.
 - `scripts/setup.sh` and `scripts/ui.sh` are identical copies of the files in the other suite
   apps – change all of them together.

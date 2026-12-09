@@ -38,6 +38,8 @@ struct Inner {
     /// STOP was pressed without a connection: a new engine must not go on.
     stop: bool,
     status: Status,
+    /// When it came.
+    received: Instant,
 }
 
 struct Shared {
@@ -83,6 +85,7 @@ impl Link {
                 load: None,
                 stop: false,
                 status: Status::default(),
+                received: Instant::now(),
             }),
             stop: AtomicBool::new(false),
             wake: Box::new(wake),
@@ -104,6 +107,12 @@ impl Link {
 
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone()
+    }
+
+    /// The status, and when it came: the screen follows the engine's clock.
+    pub fn status_at(&self) -> (Status, Instant) {
+        let i = self.shared.lock();
+        (i.status.clone(), i.received)
     }
 
     pub fn send(&self, m: ToEngine) {
@@ -270,6 +279,7 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
                     let mut i = shared.lock();
                     let changed = i.status != *st;
                     i.status = *st;
+                    i.received = Instant::now();
                     changed
                 };
                 if changed {

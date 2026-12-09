@@ -4,10 +4,12 @@
 pub mod app;
 mod app_edit;
 mod app_phones;
+pub mod app_screen;
 mod app_show;
 mod app_start;
 mod app_sync;
 mod open_files;
+mod platform;
 mod say;
 pub mod settings;
 pub mod theme;
@@ -35,7 +37,8 @@ impl eframe::App for Window {
         self.0.logic(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.0.displays(frame);
         self.0.ui_root(ui);
     }
 

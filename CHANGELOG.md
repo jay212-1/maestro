@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- Conductor screen on a monitor of its own: song, tempo, time left, bar and beat, a field per beat,
+  the cue, the next cue with its countdown, a streamer that runs into the next cue and flashes at it,
+  the whole song with its cues, and 4-3-2-1 during the count-in.
+- Three layouts (rows, side by side, big beat); every part off or S/M/L. Per show, or per song. A
+  preview next to the settings, wide and 4:3.
+- The monitor and how late it shows the picture are set per computer ("Screen"). The status bar shows
+  how smoothly the screen is drawn.
+
 ## 0.4.0
 
 - Timecode: songs can have a timecode start. With MIDI timecode from Show Master (RTP-MIDI, found

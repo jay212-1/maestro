@@ -271,6 +271,7 @@ fn keys_run_the_show() {
     let s = &mut h.state_mut().status;
     s.selected = Some(3);
     s.playing = Some(Playing {
+        key: 1,
         song: 2,
         title: "Midnight Train".into(),
         secs: 33.0,
@@ -297,6 +298,7 @@ fn a_playing_song_keeps_its_show_open() {
     let mut h = harness();
     concert(&mut h, dir.path());
     h.state_mut().status.playing = Some(Playing {
+        key: 1,
         song: 2,
         title: String::new(),
         secs: 0.0,
@@ -382,4 +384,132 @@ fn timecode_start_settings_and_panic() {
     h.get_by_label("RESUME").click();
     settle(&mut h);
     assert!(sent(&mut h).contains(&ToEngine::Resume));
+}
+
+/// The conductor screen in each layout, at a few moments, wide and 4:3.
+#[test]
+fn conductor_screen_pictures() {
+    use mae_core::show::{Layout, Screen};
+    let Some(dir) = std::env::var_os("MAESTRO_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let song = Song {
+        title: "Midnight Train".into(),
+        bars: 32,
+        count_in: 1,
+        cues: vec![
+            Cue {
+                bar: 3,
+                text: "Verse".into(),
+                color: "blue".into(),
+                ..Cue::default()
+            },
+            Cue {
+                bar: 9,
+                text: "Chorus – everybody in".into(),
+                color: "orange".into(),
+                ..Cue::default()
+            },
+            Cue {
+                bar: 17,
+                text: "Bridge".into(),
+                color: "purple".into(),
+                ..Cue::default()
+            },
+        ],
+        ..Song::default()
+    };
+    let time = mae_core::tempo::Timeline::new(&song);
+    // Count-in, in the lead to the chorus, just after it.
+    let moments = [("count", 0.6), ("lead", 16.9), ("punch", 18.05)];
+    for layout in Layout::ALL {
+        for (name, secs) in moments {
+            for (shape, size) in [
+                ("wide", egui::vec2(960.0, 540.0)),
+                ("4-3", egui::vec2(800.0, 600.0)),
+            ] {
+                let screen = Screen {
+                    layout,
+                    ..Screen::default()
+                };
+                let scene = mae_view::scene(&song, &time, screen, Some(secs));
+                let mut h = Harness::builder()
+                    .with_size(size)
+                    .wgpu()
+                    .build_ui(move |ui| {
+                        mae_view::paint(ui.painter(), ui.ctx().content_rect(), &scene);
+                    });
+                h.run();
+                let file = format!("screen-{layout:?}-{name}-{shape}.png").to_lowercase();
+                h.render().unwrap().save(dir.join(file)).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn conductor_layouts_and_monitor() {
+    use mae_core::show::{Layout, Size};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    // The show's layout.
+    h.state_mut().edit = None;
+    settle(&mut h);
+    h.get_by_label("Side by side").click();
+    settle(&mut h);
+    h.get_by_label("Conductor screen").scroll_to_me();
+    settle(&mut h);
+    shot(&mut h, "show-screen");
+    let screen = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().show.screen;
+    assert_eq!(screen(&h).layout, Layout::Split);
+    // A song of its own: starts as the show's.
+    h.state_mut().edit = Some(2);
+    settle(&mut h);
+    h.get_by_label("Own layout for this song").click();
+    settle(&mut h);
+    let song =
+        |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().show.song(2).unwrap().screen;
+    assert_eq!(song(&h).map(|s| s.layout), Some(Layout::Split));
+    h.get_by_label("Big beat").click();
+    settle(&mut h);
+    assert_eq!(song(&h).map(|s| s.layout), Some(Layout::Beat));
+    assert_eq!(screen(&h).layout, Layout::Split);
+    h.get_by_label("Own layout for this song").click();
+    settle(&mut h);
+    assert_eq!(song(&h), None);
+    assert_eq!(screen(&h).streamer, Size::M);
+    // The monitor.
+    h.state_mut().displays = vec![
+        maestro::app_screen::Disp {
+            name: "Built-in".into(),
+            pos: [0.0, 0.0],
+            size: [1440.0, 900.0],
+            px: [2880, 1800],
+            here: true,
+            hz: Some(60),
+        },
+        maestro::app_screen::Disp {
+            name: "Stage TV".into(),
+            pos: [1440.0, 0.0],
+            size: [1920.0, 1080.0],
+            px: [1920, 1080],
+            here: false,
+            hz: Some(60),
+        },
+    ];
+    h.get_by_label("Screen").click();
+    settle(&mut h);
+    h.get_by_label("Monitor").click();
+    settle(&mut h);
+    h.get_by_label("Stage TV (1920×1080, 60 Hz)").click();
+    settle(&mut h);
+    shot(&mut h, "screen-settings");
+    assert_eq!(
+        h.state().settings.screen.display.as_deref(),
+        Some("Stage TV")
+    );
+    h.state_mut().settings.screen.display = None;
+    h.state().settings.save();
 }

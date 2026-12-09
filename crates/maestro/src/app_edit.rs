@@ -149,6 +149,7 @@ impl App {
         let mut voice = self.settings.voice;
         let tc_edit = &mut self.tc_edit;
         let rate = doc.show.rate;
+        let show_screen = doc.show.screen;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             match doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
                 Some(song) => {
@@ -163,6 +164,7 @@ impl App {
                     crate::app_sync::song_timecode(ui, song, rate, tc_edit);
                     tempo_table(ui, song, &mut self.taps);
                     cue_table(ui, song, &busy, &mut voice, &mut acts);
+                    crate::app_screen::song_screen(ui, song, show_screen);
                 }
                 None => show_settings(ui, &mut doc.show),
             }
@@ -369,6 +371,7 @@ fn show_settings(ui: &mut Ui, show: &mut Show) {
             .small()
             .color(theme::MUTED),
     );
+    crate::app_screen::show_screen(ui, show);
 }
 
 fn song_head(ui: &mut Ui, song: &mut Song) {

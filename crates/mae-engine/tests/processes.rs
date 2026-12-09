@@ -476,3 +476,59 @@ fn follows_a_real_show_master() {
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
+
+/// The window works out where the song is from statuses that arrive a
+/// little late: how late, over TCP, with the real engine?
+#[test]
+fn statuses_arrive_soon_enough_for_the_screen() {
+    use mae_core::show::{Show, Song};
+    let e = engine();
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    let show = Show {
+        songs: vec![Song {
+            id: 1,
+            title: "A".into(),
+            ..Song::default()
+        }],
+        ..Show::default()
+    };
+    send(
+        &mut w,
+        &ToEngine::Load {
+            show: Box::new(show),
+            dir: PathBuf::from("/nowhere"),
+        },
+    );
+    send(&mut w, &ToEngine::Go);
+    status(&mut r, |s| s.playing.is_some());
+    // The start each status implies, on this process's clock.
+    let t0 = std::time::Instant::now();
+    let mut starts = Vec::new();
+    while t0.elapsed() < Duration::from_secs(3) {
+        let s = status(&mut r, |s| s.playing.is_some());
+        let at = t0.elapsed().as_secs_f64();
+        starts.push(at - s.playing.unwrap().secs);
+    }
+    let best = starts.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut late: Vec<f64> = starts.iter().map(|s| (s - best) * 1000.0).collect();
+    late.sort_by(f64::total_cmp);
+    let q = |p: f64| late[((late.len() - 1) as f64 * p) as usize];
+    println!(
+        "{} statuses, late by ms: median {:.2}, 95 % {:.2}, max {:.2}",
+        late.len(),
+        q(0.5),
+        q(0.95),
+        q(1.0)
+    );
+    // The window takes the least late of the last 20: a frame is 16 ms.
+    let windows: Vec<f64> = starts
+        .windows(20)
+        .map(|w| w.iter().copied().fold(f64::INFINITY, f64::min))
+        .collect();
+    let spread = windows.iter().copied().fold(f64::NEG_INFINITY, f64::max) - best;
+    println!("estimate moves by at most {:.2} ms", spread * 1000.0);
+    assert!(spread < 0.004, "{spread}");
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}

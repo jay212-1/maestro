@@ -216,6 +216,8 @@ impl Player {
             if p.song.id == id {
                 self.follow.by_tc = true;
                 if ((p.start - start) as f64 / rate).abs() > MOVE {
+                    self.starts += 1;
+                    p.key = self.starts;
                     p.start = start;
                     p.start_at = self.map.instant_of(start);
                     if let Some(out) = &mut self.out {

@@ -13,6 +13,17 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// Who speaks announcements.
     pub voice: crate::say::Voice,
+    pub screen: ScreenSettings,
+}
+
+/// The conductor screen on this computer.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ScreenSettings {
+    /// The monitor's name; `None`: no screen.
+    pub display: Option<String>,
+    /// The monitor shows the picture this much late.
+    pub latency_ms: i32,
 }
 
 /// Where new shows go unless another place is chosen: Documents/Maestro.

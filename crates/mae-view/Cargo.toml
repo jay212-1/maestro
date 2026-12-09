@@ -1,0 +1,15 @@
+[package]
+name = "mae-view"
+description = "Maestro's conductor screen: what it shows, and drawing it (for the monitor and NDI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mae-core.workspace = true
+egui = "0.37"
+
+[lints]
+workspace = true
