@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2
+
+- A test that measures how the NDI runtime counts receivers. The notes of 0.8.0 that the runtime
+  counts them wrong and does not keep the frame rate were wrong: both came from Maestro's own test.
+
 ## 0.8.1
 
 - File › About Maestro: version, licence and the NDI notice.

@@ -164,7 +164,7 @@ impl Sender {
         let cfg = SendCreate {
             name: cname.as_ptr(),
             groups: std::ptr::null(),
-            // Maestro keeps the rate itself: not every runtime does.
+            // Maestro keeps the rate itself (fixed times, see `Pace`).
             clock_video: false,
             clock_audio: false,
         };

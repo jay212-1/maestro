@@ -107,6 +107,9 @@ Offen:
   wieder da. NDI aus: der Prozess endet.
 - Gefunden und behoben: großer Text trennte Wörter („Welcom/e“) und machte jedes Bild sekundenlang langsam – betraf
   auch den HDMI-Screen.
+- Empfängerzahl der NDI-Laufzeit nachgemessen (fester Sender, Empfänger kommt und geht): nach ~0,1 s richtig, nie 0
+  während Bilder ankommen. `clock_video` bremst richtig auf die Bildrate. Lanterns Stage-NDI, das nur bei Empfängern
+  zeichnet, ist damit in Ordnung. (`cargo test --release -p maestro --test ndi -- --ignored receivers --nocapture`)
 
 Offen:
 

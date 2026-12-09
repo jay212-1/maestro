@@ -347,7 +347,7 @@ impl App {
         if !n.running {
             return Some(("NDI starting".into(), theme::WARN));
         }
-        // Not the receivers: the runtime's count was found wrong.
+        // Without the receivers: they are not needed to see that it sends.
         let r = &n.report;
         let slow = r.fps < f64::from(s.fps) * 0.9;
         let color = if slow { theme::WARN } else { theme::OK };

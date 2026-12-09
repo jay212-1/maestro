@@ -504,3 +504,67 @@ fn every_size_arrives_over_ndi() {
     send(&mut w, &ToEngine::Quit);
     assert!(engine.join().unwrap());
 }
+
+/// How the runtime counts receivers: a fixed source, a receiver that connects,
+/// takes pictures for a while and goes again. Prints what it sees.
+/// `cargo test --release -p maestro --test ndi -- --ignored receivers --nocapture`
+#[test]
+#[ignore = "needs the NDI runtime and the network"]
+fn receivers_are_counted() {
+    let name = format!("Maestro count {}", std::process::id());
+    let px = vec![200u8; 640 * 360 * 4];
+    let source = name.clone();
+    let (stop_tx, stop) = mpsc::channel::<()>();
+    let (counts_tx, counts) = mpsc::channel::<(f64, Option<u32>)>();
+    let t0 = Instant::now();
+    let sender = std::thread::spawn(move || {
+        let s = maestro::ndi::out::Sender::start(&source, (640, 360), 25).unwrap();
+        let mut last = Instant::now();
+        while stop.try_recv().is_err() {
+            s.send(&px);
+            if last.elapsed() > Duration::from_millis(100) {
+                last = Instant::now();
+                let _ = counts_tx.send((t0.elapsed().as_secs_f64(), s.receivers()));
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let before: Vec<_> = counts.try_iter().collect();
+    let mut rx = receiver::Receiver::new();
+    let connected = t0.elapsed().as_secs_f64();
+    rx.connect(&name);
+    let mut got = 0;
+    let end = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < end {
+        if rx.picture().is_some() {
+            got += 1;
+        }
+    }
+    let during: Vec<_> = counts.try_iter().collect();
+    drop(rx);
+    let gone = t0.elapsed().as_secs_f64();
+    std::thread::sleep(Duration::from_secs(3));
+    let after: Vec<_> = counts.try_iter().collect();
+    let _ = stop_tx.send(());
+    sender.join().unwrap();
+    let show = |v: &[(f64, Option<u32>)]| {
+        v.iter()
+            .map(|(t, c)| format!("{t:.1}s:{c:?}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    eprintln!("before: {}", show(&before));
+    eprintln!("receiver from {connected:.1}s, {got} pictures");
+    eprintln!("during: {}", show(&during));
+    eprintln!("gone at {gone:.1}s");
+    eprintln!("after: {}", show(&after));
+    let first = during.iter().find(|(_, c)| *c == Some(1)).map(|(t, _)| *t);
+    let zeros_after_first = first.map_or(0, |f| {
+        during
+            .iter()
+            .filter(|(t, c)| *t > f && *c == Some(0))
+            .count()
+    });
+    eprintln!("first counted at {first:?}, zeros after that while receiving: {zeros_after_first}");
+}

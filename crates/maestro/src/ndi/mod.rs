@@ -205,7 +205,7 @@ pub fn run(config: &Path) {
             Some(d) if d.size == size => d,
             _ => draw.insert(render::Render::new(g, size)),
         };
-        // Always drawn: the runtime's count of receivers is not reliable.
+        // Always drawn, watched or not: a receiver that connects sees the picture of now.
         let ahead = 1.0 / f64::from(settings.fps.max(1)) + f64::from(settings.latency_ms) / 1000.0;
         let at = shift(Instant::now(), ahead);
         let scene = match &show {
