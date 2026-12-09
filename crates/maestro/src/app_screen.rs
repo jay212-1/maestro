@@ -238,6 +238,7 @@ impl App {
             } else if !r.has_focus() {
                 name.clone_from(&s.name);
             }
+            crate::app_about::ndi_link(ui);
         });
         let label = |(w, h): (u32, u32)| {
             let g = gcd(w, h).max(1);
@@ -305,12 +306,23 @@ impl App {
         if let Some((text, color)) = self.ndi_line() {
             ui.colored_label(color, text);
         } else {
-            ui.label(
-                RichText::new("Needs the NDI runtime (NDI Tools from ndi.video).")
-                    .small()
-                    .color(theme::MUTED),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Needs the NDI runtime:")
+                        .small()
+                        .color(theme::MUTED),
+                );
+                ui.hyperlink_to(
+                    RichText::new("NDI Tools").small(),
+                    "https://ndi.video/tools/",
+                );
+            });
         }
+        ui.label(
+            RichText::new(crate::app_about::NDI_TRADEMARK)
+                .small()
+                .color(theme::MUTED),
+        );
         let s = s.checked();
         if s != before {
             self.status.ndi.settings = s.clone();

@@ -112,4 +112,6 @@ Offen:
 
 - Nicht mit einem echten Videomischer oder NDI Studio Monitor geprüft, nur mit dem eigenen Testempfänger.
 - Linux und Windows nicht geprüft (NDI-Pfade wie in Lantern).
-- Der Lizenzhinweis steht im README; ob die NDI-Lizenz für die Verteilung mehr verlangt, vor dem Release prüfen.
+- NDI-Lizenz geprüft (0.8.1): Markenhinweis, Link auf ndi.video, Info-Box, NOTICE in allen Downloads. Vor dem
+  Release bei NDI klären: genügt MIT/Apache plus NOTICE, und dürfen die aus den NDI-Headern nachgebauten Strukturen
+  im öffentlichen Repo stehen?

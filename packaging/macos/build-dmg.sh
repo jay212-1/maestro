@@ -48,6 +48,7 @@ make_dmg() {
     sips -z $((s*2)) $((s*2)) assets/icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
   done
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Maestro.icns"
+  cp NOTICE "$APP/Contents/Resources/NOTICE"
   # Ad-hoc signature: macOS asks once for "Open Anyway".
   codesign --force --deep -s - "$APP"
   ln -s /Applications "$WORK/dmg/Applications"

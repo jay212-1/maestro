@@ -64,6 +64,7 @@ pub struct App {
     pub importing: Option<crate::app_import::Importing>,
     /// The NDI name being typed.
     pub(crate) ndi_name: Option<String>,
+    pub(crate) about_open: bool,
     pub displays: Vec<crate::app_screen::Disp>,
     pub(crate) displays_at: Option<std::time::Instant>,
     pub(crate) clock: mae_view::clock::ViewClock,
@@ -108,6 +109,7 @@ impl App {
             phones_open: false,
             importing: None,
             ndi_name: None,
+            about_open: false,
             displays: Vec::new(),
             displays_at: None,
             clock: Default::default(),
@@ -518,6 +520,7 @@ impl App {
             self.sync_window(ui.ctx());
             self.screen_settings(ui.ctx());
             self.import_window(ui.ctx());
+            self.about_window(ui.ctx());
         }
         self.screen_window(ui.ctx());
         self.phones_window(ui.ctx());
@@ -624,6 +627,10 @@ impl App {
         ui.separator();
         if item(ui, "Close show", "") {
             self.close_show();
+        }
+        ui.separator();
+        if item(ui, "About Maestro", "") {
+            self.about_open = true;
         }
     }
 

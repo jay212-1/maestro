@@ -639,6 +639,11 @@ fn ndi_is_set_up_beside_the_monitor() {
             .unwrap()
     };
     assert!(ndi(&h).on);
+    // The NDI licence: a link to ndi.video and the trademark next to it.
+    assert!(h.query_by_label("ndi.video").is_some());
+    assert!(h
+        .query_by_label("NDI® is a registered trademark of Vizrt NDI AB.")
+        .is_some());
     // In the window and in the status bar.
     assert_eq!(h.query_all_by_label("NDI starting").count(), 2);
     h.get_by_label("Size").click();
@@ -665,4 +670,24 @@ fn ndi_is_set_up_beside_the_monitor() {
         h.query_all_by_label("NDI: NDI runtime not found").count(),
         2
     );
+}
+
+#[test]
+fn about_names_the_ndi_trademark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    h.get_by_label("File").click();
+    settle(&mut h);
+    shot(&mut h, "file-menu");
+    h.get_by_label_contains("About Maestro").click();
+    settle(&mut h);
+    shot(&mut h, "about");
+    assert!(h
+        .query_by_label(&format!("Maestro {}", env!("CARGO_PKG_VERSION")))
+        .is_some());
+    assert!(h
+        .query_by_label("NDI® is a registered trademark of Vizrt NDI AB.")
+        .is_some());
+    assert!(h.query_by_label("NDI SDK licence").is_some());
 }

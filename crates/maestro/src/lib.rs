@@ -2,6 +2,7 @@
 //! (`mae-engine`), a process of its own.
 
 pub mod app;
+pub mod app_about;
 mod app_edit;
 pub mod app_import;
 mod app_phones;

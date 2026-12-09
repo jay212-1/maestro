@@ -12,7 +12,9 @@ switched on. The conductor screen runs on a monitor of its own and as an NDI sou
 
 NDI output uses the NDI runtime installed on the computer (NDI Tools from
 [ndi.video](https://ndi.video/tools/)); Maestro does not ship it. NDI® is a registered trademark of
-Vizrt NDI AB.
+Vizrt NDI AB. Maestro is not a product of Vizrt NDI AB. The NDI runtime has its own licence
+([NDI SDK licence](https://ndi.link/ndisdk_license)); the terms that apply to the NDI parts are in
+[NOTICE](NOTICE).
 
 ## Install
 

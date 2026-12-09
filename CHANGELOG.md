@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- File › About Maestro: version, licence and the NDI notice.
+- The NDI settings link to ndi.video and name the NDI trademark, as the NDI licence asks.
+- A NOTICE file with the terms for the NDI parts; it ships with every download.
+
 ## 0.8.0
 
 - NDI: the conductor screen as an NDI source, in its own process (`maestro --ndi`) that the engine
