@@ -406,19 +406,21 @@ fn conductor_screen_pictures() {
             },
             Cue {
                 bar: 9,
+                number: "12".into(),
                 text: "Chorus – everybody in".into(),
                 color: "orange".into(),
+                streamer_color: "yellow".into(),
                 ..Cue::default()
             },
         ],
         ..Song::default()
     };
     let time = mae_core::tempo::Timeline::new(&song);
-    let only = |p, c, s| Screen {
-        position: p,
-        cue: c,
-        streamer: s,
-    };
+    let mut moved = Screen::default();
+    moved.bar_beat.place = mae_core::show::Place::TopRight;
+    moved.cue_text.on = false;
+    moved.song_line.place = mae_core::show::Place::Top;
+    moved.streamer_width = 6.0;
     let scenes = [
         (
             "count",
@@ -432,14 +434,7 @@ fn conductor_screen_pictures() {
             "punch",
             mae_view::scene(&song, &time, Screen::default(), 18.03),
         ),
-        (
-            "cue-only",
-            mae_view::scene(&song, &time, only(false, true, true), 16.9),
-        ),
-        (
-            "beat-only",
-            mae_view::scene(&song, &time, only(true, false, false), 16.9),
-        ),
+        ("moved", mae_view::scene(&song, &time, moved, 16.9)),
         (
             "text",
             mae_view::text("Thank you, Hamburg!\nNext: Midnight Train"),
@@ -474,13 +469,13 @@ fn conductor_switches_texts_and_monitor() {
     // What shows during songs.
     h.state_mut().edit = None;
     settle(&mut h);
-    h.get_by_label("Streamer into each cue").click();
+    h.get_by_label("Cue").click();
     settle(&mut h);
     h.get_by_label("Conductor screen").scroll_to_me();
     settle(&mut h);
     shot(&mut h, "show-screen");
     let screen = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().show.screen;
-    assert!(!screen(&h).streamer && screen(&h).position && screen(&h).cue);
+    assert!(!screen(&h).cue_text.on && screen(&h).bar_beat.on && screen(&h).song_line.on);
     // A text entry after song 2.
     h.state_mut().edit = Some(2);
     settle(&mut h);

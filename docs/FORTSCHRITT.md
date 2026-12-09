@@ -6,7 +6,7 @@
 | b – Tempo-Map, Click-Engine, Audio-Out, Ansagen | fertig (0.2.0, 2026-12-08) |
 | b2 – Bluetooth-Prototyp, Sync Check | gebaut (0.3.0, 2026-12-08), Messung mit echten Handys offen: `B2-TEST.md` |
 | c – Timecode, Show Master | fertig (0.4.0, 2026-12-09), LTC nur mit künstlichem Signal geprüft |
-| d – Conductor Screen | gebaut (0.6.0, 2026-12-09), mit echtem zweitem Monitor noch nicht geprüft |
+| d – Conductor Screen | gebaut (0.7.0, 2026-12-09), mit echtem zweitem Monitor noch nicht geprüft |
 | e – Handys | offen |
 | f – NDI, Blueprint | offen |
 | g – Härtung, Release | offen |
@@ -78,6 +78,8 @@ Offen:
 
 - 0.6.0: schlichtes Design nach Jans Rückmeldung. Als Bilder geprüft, 16:9 und 4:3: Vorzähler, Streamer im Vorlauf,
   Punch, nur Cue, nur Takt, ein langer Text.
+- 0.7.0: Plätze und Größen, Cue-Nummer, Streamer pro Cue. Als Bilder geprüft: Standard-Anordnung, verschobene Teile,
+  breiter Streamer, gelber Streamer, „Midnight Train · Cue 12“.
 - GO auf einem Text-Eintrag spielt nichts und wählt den nächsten Eintrag (Test gegen die echte Engine).
 - Uhr des Fensters gegen die echte Engine (TCP): Statusmeldungen kommen bis zu 12 ms verspätet an (Median 6 ms);
   der Songstart, den das Fenster daraus nimmt, schwankt um höchstens 1,5 ms. Ein Bild sind 16,7 ms.

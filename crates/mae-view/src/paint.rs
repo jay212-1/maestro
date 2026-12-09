@@ -1,73 +1,101 @@
-//! Drawing a [`Scene`]: black, big white type, a streamer like on a
-//! scoring stage (a line over the whole height, left to right, and a punch
-//! at the cue).
+//! Drawing a [`Scene`]: black, white type at the places chosen, streamers
+//! as on a scoring stage (a line over the whole height, left to right, and
+//! a punch at the cue).
 
 use crate::scene::Scene;
 use crate::{BG, TEXT};
-use egui::{pos2, vec2, Align, Color32, FontFamily, FontId, Painter, Rect, Stroke};
+use egui::{pos2, Align, Align2, Color32, FontFamily, FontId, Painter, Rect, Stroke};
+use mae_core::show::Item;
 use std::sync::Arc;
 
-/// Text as large as fits into `r`, centred; wrapped if `wrap`.
-fn fit(p: &Painter, r: Rect, t: &str, color: Color32, family: FontFamily, wrap: bool) {
+fn galley(
+    p: &Painter,
+    t: &str,
+    size: f32,
+    family: &FontFamily,
+    color: Color32,
+    wrap: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        t.to_string(),
+        FontId::new(size, family.clone()),
+        color,
+        wrap,
+    );
+    job.halign = Align::Center;
+    p.layout_job(job)
+}
+
+/// Text as large as fits into `r`, wrapped, centred.
+fn fill(p: &Painter, r: Rect, t: &str, color: Color32) {
     if t.is_empty() || r.width() < 2.0 || r.height() < 2.0 {
         return;
     }
-    let make = |size: f32| -> Arc<egui::Galley> {
-        let mut job = egui::text::LayoutJob::simple(
-            t.to_string(),
-            FontId::new(size, family.clone()),
-            color,
-            if wrap { r.width() } else { f32::INFINITY },
-        );
-        job.halign = Align::Center;
-        p.layout_job(job)
-    };
+    let family = FontFamily::Proportional;
     let mut size = r.height() * 0.8;
-    let mut g = make(size);
+    let mut g = galley(p, t, size, &family, color, r.width());
     for _ in 0..40 {
-        let s = g.size();
-        if s.x <= r.width() + 0.5 && s.y <= r.height() + 0.5 {
+        if g.size().x <= r.width() + 0.5 && g.size().y <= r.height() + 0.5 {
             break;
         }
         size *= 0.92;
-        g = make(size);
+        g = galley(p, t, size, &family, color, r.width());
     }
-    let pos = pos2(r.center().x, r.center().y - g.size().y / 2.0);
-    p.galley(pos, g, color);
+    p.galley(
+        pos2(r.center().x, r.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+}
+
+/// One line at its place: `size` percent of the height, smaller if too wide.
+fn place(p: &Painter, r: Rect, item: Item, t: &str, color: Color32, mono: bool) {
+    if t.is_empty() || !item.on {
+        return;
+    }
+    let family = if mono {
+        FontFamily::Monospace
+    } else {
+        FontFamily::Proportional
+    };
+    let mut size = r.height() * item.size.clamp(1.0, 100.0) / 100.0;
+    let g = galley(p, t, size, &family, color, f32::INFINITY);
+    if g.size().x > r.width() {
+        size *= r.width() / g.size().x;
+    }
+    let g = galley(p, t, size, &family, color, f32::INFINITY);
+    let (col, row) = item.place.grid();
+    let x = [Align::Min, Align::Center, Align::Max][usize::from(col)];
+    let y = [Align::Min, Align::Center, Align::Max][usize::from(row)];
+    let anchor = Align2([x, y]);
+    let at = anchor.pos_in_rect(&r);
+    let rect = anchor.anchor_size(at, g.size());
+    // Galleys are laid out centred on x.
+    p.galley(pos2(rect.center().x, rect.top()), g, color);
 }
 
 pub fn paint(p: &Painter, r: Rect, s: &Scene) {
     p.rect_filled(r, 0.0, BG);
-    let inner = r.shrink(r.height() * 0.05);
+    let inner = r.shrink(r.height() * 0.04);
     if let Some(t) = &s.text {
-        fit(p, inner, t, TEXT, FontFamily::Proportional, true);
+        fill(p, inner, t, TEXT);
     }
-    let pos = s.position.as_deref();
-    let cue = s.cue.as_ref();
-    match (pos, cue) {
-        (Some(n), Some((c, color))) => {
-            let top = Rect::from_min_size(inner.min, vec2(inner.width(), inner.height() * 0.55));
-            let bottom = Rect::from_min_max(
-                pos2(inner.left(), top.bottom() + inner.height() * 0.08),
-                inner.max,
-            );
-            fit(p, top, n, TEXT, FontFamily::Monospace, false);
-            fit(p, bottom, c, *color, FontFamily::Proportional, true);
-        }
-        (Some(n), None) => {
-            let mid =
-                Rect::from_center_size(inner.center(), vec2(inner.width(), inner.height() * 0.6));
-            fit(p, mid, n, TEXT, FontFamily::Monospace, false);
-        }
-        (None, Some((c, color))) => fit(p, inner, c, *color, FontFamily::Proportional, true),
-        (None, None) => {}
+    let sc = &s.screen;
+    if let Some(t) = &s.bar_beat {
+        place(p, inner, sc.bar_beat, t, TEXT, true);
     }
-    if let Some((x, color)) = s.streamer {
-        let w = (r.width() * 0.012).max(3.0);
+    if let Some((t, c)) = &s.cue {
+        place(p, inner, sc.cue_text, t, *c, false);
+    }
+    if let Some(t) = &s.song_line {
+        place(p, inner, sc.song_line, t, TEXT, false);
+    }
+    let w = (r.width() * sc.streamer_width.clamp(0.2, 20.0) / 100.0).max(2.0);
+    for (x, color) in &s.streamers {
         let x = r.left() + (r.width() - w) * x.clamp(0.0, 1.0) + w / 2.0;
         p.line_segment(
             [pos2(x, r.top()), pos2(x, r.bottom())],
-            Stroke::new(w, color),
+            Stroke::new(w, *color),
         );
     }
     if let Some(a) = s.punch {

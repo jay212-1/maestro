@@ -174,6 +174,14 @@ pub struct Cue {
     pub audio: String,
     /// The announcement starts this many beats before the cue.
     pub lead_beats: u32,
+    /// Shown with the song title, e.g. "12" or "3a"; may be empty.
+    pub number: String,
+    /// A streamer runs into the cue.
+    pub streamer: bool,
+    /// One of [`COLORS`], or empty: white.
+    pub streamer_color: String,
+    /// The streamer starts this many beats before the cue.
+    pub streamer_beats: u32,
 }
 
 impl Default for Cue {
@@ -185,6 +193,10 @@ impl Default for Cue {
             color: String::new(),
             audio: String::new(),
             lead_beats: 4,
+            number: String::new(),
+            streamer: true,
+            streamer_color: String::new(),
+            streamer_beats: 4,
         }
     }
 }
@@ -226,24 +238,112 @@ impl Show {
     }
 }
 
+/// One of nine places on the conductor screen.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    #[default]
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Place {
+    pub const ALL: [Place; 9] = [
+        Place::TopLeft,
+        Place::Top,
+        Place::TopRight,
+        Place::Left,
+        Place::Center,
+        Place::Right,
+        Place::BottomLeft,
+        Place::Bottom,
+        Place::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Place::TopLeft => "Top left",
+            Place::Top => "Top",
+            Place::TopRight => "Top right",
+            Place::Left => "Left",
+            Place::Center => "Centre",
+            Place::Right => "Right",
+            Place::BottomLeft => "Bottom left",
+            Place::Bottom => "Bottom",
+            Place::BottomRight => "Bottom right",
+        }
+    }
+
+    /// Column and row, 0..=2.
+    pub fn grid(self) -> (u8, u8) {
+        let i = Place::ALL.iter().position(|p| *p == self).unwrap_or(4) as u8;
+        (i % 3, i / 3)
+    }
+}
+
+/// A part of the conductor screen: where, and how tall.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Item {
+    pub on: bool,
+    pub place: Place,
+    /// Height of its text, percent of the screen's height.
+    pub size: f32,
+}
+
+impl Default for Item {
+    fn default() -> Self {
+        Item {
+            on: true,
+            place: Place::Center,
+            size: 20.0,
+        }
+    }
+}
+
 /// What the conductor screen shows during a song. Everything else is black.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct Screen {
     /// Bar and beat, e.g. 17.3.
-    pub position: bool,
+    pub bar_beat: Item,
     /// The text of the cue reached last.
-    pub cue: bool,
-    /// The line that runs into a cue, and the flash at it.
-    pub streamer: bool,
+    pub cue_text: Item,
+    /// Song title and the number of the cue reached last.
+    pub song_line: Item,
+    /// Width of streamers, percent of the screen's width.
+    pub streamer_width: f32,
 }
+
+pub const MIN_ITEM: f32 = 3.0;
+pub const MAX_ITEM: f32 = 60.0;
 
 impl Default for Screen {
     fn default() -> Self {
         Screen {
-            position: true,
-            cue: true,
-            streamer: true,
+            bar_beat: Item {
+                on: true,
+                place: Place::TopLeft,
+                size: 22.0,
+            },
+            cue_text: Item {
+                on: true,
+                place: Place::Center,
+                size: 24.0,
+            },
+            song_line: Item {
+                on: true,
+                place: Place::Bottom,
+                size: 8.0,
+            },
+            streamer_width: 2.5,
         }
     }
 }

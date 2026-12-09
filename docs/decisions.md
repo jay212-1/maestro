@@ -37,3 +37,6 @@
 - 2026-12-09: Ausgabefenster nach Lanterns Muster (Monitorliste über winit, randlos auf macOS, `platform.rs` kopiert). Monitor und Verzögerung gehören zum Rechner.
 - 2026-12-09: Conductor Screen vereinfacht (ersetzt die Layouts vom selben Tag): schwarz, nur Takt.Beat, Cue und Streamer, jedes pro Show abschaltbar. Streamer wie beim Filmscoring: senkrechte Linie über die ganze Höhe, links nach rechts über den Vorlauf des Cues, weißer Punch am Cue. Kein Song und kein Text: schwarz.
 - 2026-12-09: Text-Einträge in der Setlist (Moderation). Der Text füllt den Screen, solange der Eintrag ausgewählt ist und kein Song läuft. GO darauf springt nur zum nächsten Eintrag, startet nichts.
+- 2026-12-09: Conductor Screen anordnen: Takt.Beat, Cue und Zeile „Songtitel · Cue-Nummer“ je auf einem von 9 Plätzen mit eigener Größe (% der Bildhöhe), statt frei ziehen. Voreinstellung nach Jan: Takt.Beat oben links, Cue Mitte, Titel unten Mitte.
+- 2026-12-09: Cue-Nummer ist ein freies Textfeld pro Cue (wie in Show Master, z. B. „3a“).
+- 2026-12-09: Streamer gehören zum Cue: an/aus, Farbe und Länge in Beats pro Cue, unabhängig vom Vorlauf der Ansage. Dicke pro Show. Mehrere Streamer gleichzeitig sind möglich.

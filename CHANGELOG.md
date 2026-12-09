@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- Conductor screen: bar and beat, cue, and a line with song title and cue number each go to one of
+  nine places, with their own size. By default: bar and beat top left, cue in the centre, title and
+  cue number at the bottom.
+- Cues have a number (free text, e.g. "12" or "3a").
+- Each cue has its own streamer: on or off, its colour, how many beats before the cue it starts.
+  The width of streamers is set per show.
+
 ## 0.6.0
 
 - Conductor screen, simpler: black, with bar and beat, the cue, and a streamer as on a scoring stage

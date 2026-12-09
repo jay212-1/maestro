@@ -540,6 +540,46 @@ fn tempo_table(ui: &mut Ui, song: &mut Song, taps: &mut Taps) {
     }
 }
 
+/// The cue's streamer: on or off, how long, its colour.
+fn streamer(ui: &mut Ui, c: &mut Cue, i: usize) {
+    let label = match c.streamer {
+        true => RichText::new(format!("{} beats", c.streamer_beats))
+            .color(mae_view::color(&c.streamer_color)),
+        false => RichText::new("none").color(theme::MUTED),
+    };
+    ui.push_id(("streamer", i), |ui| {
+        ui.menu_button(label, |ui| {
+            ui.checkbox(&mut c.streamer, "Streamer into this cue");
+            ui.add_enabled_ui(c.streamer, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Starts");
+                    ui.add(
+                        DragValue::new(&mut c.streamer_beats)
+                            .range(1..=64)
+                            .speed(0.05)
+                            .suffix(" beats before"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    ui.selectable_value(
+                        &mut c.streamer_color,
+                        String::new(),
+                        RichText::new("white").color(egui::Color32::WHITE),
+                    );
+                    for n in COLORS {
+                        ui.selectable_value(
+                            &mut c.streamer_color,
+                            n.to_string(),
+                            RichText::new(n).color(color(n)),
+                        );
+                    }
+                });
+            });
+        });
+    });
+}
+
 fn cue_table(
     ui: &mut Ui,
     song: &mut Song,
@@ -551,7 +591,16 @@ fn cue_table(
     let mut remove = None;
     Grid::new("cues").spacing([12.0, 6.0]).show(ui, |ui| {
         if !song.cues.is_empty() {
-            for h in ["Bar", "Beat", "Cue", "Colour", "Announcement", ""] {
+            for h in [
+                "Bar",
+                "Beat",
+                "No.",
+                "Cue",
+                "Colour",
+                "Streamer",
+                "Announcement",
+                "",
+            ] {
                 ui.label(RichText::new(h).small().color(theme::MUTED));
             }
             ui.end_row();
@@ -559,6 +608,8 @@ fn cue_table(
         for (i, c) in song.cues.iter_mut().enumerate() {
             ui.add(DragValue::new(&mut c.bar).range(1..=MAX_BARS).speed(0.1));
             ui.add(DragValue::new(&mut c.beat).range(1..=32).speed(0.05));
+            ui.add_sized([44.0, 26.0], TextEdit::singleline(&mut c.number))
+                .on_hover_text("Cue number, shown with the song title");
             ui.add_sized(
                 [180.0, 26.0],
                 TextEdit::singleline(&mut c.text).hint_text("Chorus"),
@@ -574,6 +625,7 @@ fn cue_table(
                         ui.selectable_value(&mut c.color, n.to_string(), t);
                     }
                 });
+            streamer(ui, c, i);
             ui.horizontal(|ui| {
                 if busy.contains(&c.text) {
                     ui.spinner();

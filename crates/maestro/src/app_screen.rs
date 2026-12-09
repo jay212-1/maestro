@@ -365,16 +365,54 @@ pub(crate) fn preview(ui: &mut Ui, scene: &mae_view::Scene, width: f32) {
     mae_view::paint(ui.painter(), r, scene);
 }
 
-/// `song` in the lead of its first cue (or a bar in).
+/// `song` half way through its first streamer (or a bar in).
 fn song_preview(song: &Song, screen: Screen) -> mae_view::Scene {
     let time = Timeline::new(song);
-    let secs = time
+    let first = time
         .cues
-        .first()
-        .map(|c| c.say + (c.t - c.say) * 0.6)
+        .iter()
+        .find(|c| song.cues.get(c.index).is_some_and(|c| c.streamer));
+    let secs = first
+        .map(|c| {
+            let n = song.cues.get(c.index).map_or(4, |c| c.streamer_beats) as usize;
+            let k = time.beats.partition_point(|b| b.t < c.t - 1e-9);
+            let from = time.beats.get(k.saturating_sub(n)).map_or(c.t, |b| b.t);
+            from + (c.t - from) * 0.5
+        })
         .or(time.beats.iter().find(|b| b.bar == 1).map(|b| b.t + 0.01))
         .unwrap_or(0.0);
-    mae_view::scene(song, &time, screen, secs)
+    // Shown with the cue before it, so all parts can be seen.
+    let mut scene = mae_view::scene(song, &time, screen, secs);
+    if scene.cue.is_none() && screen.cue_text.on {
+        if let Some(c) = first.and_then(|c| song.cues.get(c.index)) {
+            scene.cue = Some((c.text.clone(), mae_view::color(&c.color)));
+        }
+    }
+    scene
+}
+
+fn item(ui: &mut Ui, name: &str, item: &mut mae_core::show::Item) {
+    ui.checkbox(&mut item.on, name);
+    ui.add_enabled_ui(item.on, |ui| {
+        ComboBox::from_id_salt(("place", name))
+            .width(110.0)
+            .selected_text(item.place.label())
+            .show_ui(ui, |ui| {
+                for p in mae_core::show::Place::ALL {
+                    ui.selectable_value(&mut item.place, p, p.label());
+                }
+            });
+        ui.add(
+            egui::Slider::new(
+                &mut item.size,
+                mae_core::show::MIN_ITEM..=mae_core::show::MAX_ITEM,
+            )
+            .suffix(" %")
+            .step_by(1.0),
+        )
+        .on_hover_text("Height of the text, part of the screen's height");
+    });
+    ui.end_row();
 }
 
 /// In the show settings.
@@ -385,30 +423,44 @@ pub(crate) fn show_screen(ui: &mut Ui, show: &mut Show) {
             .strong()
             .color(theme::BRAND),
     );
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("During songs:").color(theme::MUTED));
-            let s = &mut show.screen;
-            ui.checkbox(&mut s.position, "Bar and beat");
-            ui.checkbox(&mut s.cue, "Cue");
-            ui.checkbox(&mut s.streamer, "Streamer into each cue");
-            ui.label(
-                RichText::new(
-                    "Text entries of the setlist fill the screen.\nOtherwise it stays black.",
-                )
-                .small()
-                .color(theme::MUTED),
+    ui.label(RichText::new("During songs:").color(theme::MUTED));
+    let s = &mut show.screen;
+    egui::Grid::new("screen_items")
+        .num_columns(3)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            item(ui, "Bar and beat", &mut s.bar_beat);
+            item(ui, "Cue", &mut s.cue_text);
+            item(ui, "Song and cue number", &mut s.song_line);
+            ui.label("Streamer width");
+            ui.add(
+                egui::Slider::new(&mut s.streamer_width, 0.5..=8.0)
+                    .suffix(" %")
+                    .step_by(0.5),
+            )
+            .on_hover_text(
+                "Part of the screen's width. Each cue has its own streamer, set in the song.",
             );
+            ui.end_row();
         });
-        ui.add_space(24.0);
-        let song = show
-            .songs
-            .iter()
-            .find(|s| !s.is_text() && !s.cues.is_empty());
-        let scene = song
-            .map(|s| song_preview(s, show.screen))
-            .unwrap_or_default();
-        preview(ui, &scene, 320.0);
+    ui.label(
+        RichText::new("Text entries of the setlist fill the screen. Otherwise it stays black.")
+            .small()
+            .color(theme::MUTED),
+    );
+    ui.add_space(6.0);
+    let song = show
+        .songs
+        .iter()
+        .find(|s| !s.is_text() && !s.cues.is_empty());
+    let scene = song
+        .map(|s| song_preview(s, show.screen))
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        preview(ui, &scene, 400.0);
+        ui.add_space(12.0);
+        let (r, _) = ui.allocate_exact_size(egui::vec2(300.0, 225.0), egui::Sense::hover());
+        mae_view::paint(ui.painter(), r, &scene);
     });
 }
 

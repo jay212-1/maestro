@@ -3,7 +3,7 @@
 Click, cues and conductor screen for live shows, part of the Showtime Suite. Written in Rust (egui),
 for macOS, Windows and Linux.
 
-**Status: 0.6, in progress.** Songs with tempo maps, click, cues and announcements work, the click on
+**Status: 0.7, in progress.** Songs with tempo maps, click, cues and announcements work, the click on
 phones as a prototype (TCP port 7480), and following timecode from Show Master (MIDI timecode over
 RTP-MIDI, port 5010, or LTC). Remote control over HTTP (port 7480) and OSC (UDP 7481) is off unless
 switched on. The conductor screen runs on a monitor of its own; NDI is still to come. The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
