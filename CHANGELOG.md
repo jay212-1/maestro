@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.4
+
+- Tests: the check how far the song position estimate moves allows half a frame (8 ms) instead of
+  4 ms. On a busy computer it measured 4.6 ms and stopped the release.
+
 ## 0.8.3
 
 - A start screen like in the other suite apps: New show, Open show, From Blueprint and the recent
