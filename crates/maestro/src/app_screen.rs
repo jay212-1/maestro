@@ -370,7 +370,6 @@ impl App {
             return;
         }
         let mut open = true;
-        let mut s = self.settings.screen.clone();
         egui::Window::new("Conductor screen")
             .open(&mut open)
             .collapsible(false)
@@ -381,46 +380,58 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("These settings belong to this computer. What the screen shows is set in the show settings.");
                 ui.add_space(6.0);
-                let shown = match &s.display {
-                    None => "Off".to_string(),
-                    Some(n) => self
-                        .displays
-                        .iter()
-                        .find(|d| d.name == *n)
-                        .map_or(format!("{n} (not connected)"), Disp::label),
-                };
-                ComboBox::from_label("Monitor")
-                    .selected_text(shown)
-                    .width(320.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut s.display, None, "Off");
-                        for d in &self.displays {
-                            ui.selectable_value(&mut s.display, Some(d.name.clone()), d.label());
-                        }
-                    });
-                if self.displays.iter().filter(|d| !d.here).count() == 0 {
-                    ui.colored_label(
-                        theme::WARN,
-                        "Only one monitor: the screen would cover this window.",
-                    );
-                }
-                ui.horizontal(|ui| {
-                    ui.label("The monitor shows the picture late by");
-                    ui.add(DragValue::new(&mut s.latency_ms).range(-200..=500).suffix(" ms"));
-                })
-                .response
-                .on_hover_text("The screen is drawn this much ahead. Projectors and TVs often need 20–100 ms.");
-                ui.add_space(8.0);
-                ui.separator();
-                self.ndi_settings(ui);
+                self.screen_and_ndi(ui);
             });
+        if !open {
+            self.screen_open = false;
+        }
+    }
+
+    /// Monitor, its delay and NDI: saved at once.
+    pub(crate) fn screen_and_ndi(&mut self, ui: &mut Ui) {
+        let mut s = self.settings.screen.clone();
+        let shown = match &s.display {
+            None => "Off".to_string(),
+            Some(n) => self
+                .displays
+                .iter()
+                .find(|d| d.name == *n)
+                .map_or(format!("{n} (not connected)"), Disp::label),
+        };
+        ComboBox::from_label("Monitor")
+            .selected_text(shown)
+            .width(320.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.display, None, "Off");
+                for d in &self.displays {
+                    ui.selectable_value(&mut s.display, Some(d.name.clone()), d.label());
+                }
+            });
+        if self.displays.iter().filter(|d| !d.here).count() == 0 {
+            ui.colored_label(
+                theme::WARN,
+                "Only one monitor: the screen would cover this window.",
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label("The monitor shows the picture late by");
+            ui.add(
+                DragValue::new(&mut s.latency_ms)
+                    .range(-200..=500)
+                    .suffix(" ms"),
+            );
+        })
+        .response
+        .on_hover_text(
+            "The screen is drawn this much ahead. Projectors and TVs often need 20–100 ms.",
+        );
+        ui.add_space(8.0);
+        ui.separator();
+        self.ndi_settings(ui);
         if s != self.settings.screen {
             self.settings.screen = s;
             self.settings.save();
             self.screen_started = None;
-        }
-        if !open {
-            self.screen_open = false;
         }
     }
 }

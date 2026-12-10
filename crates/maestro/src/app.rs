@@ -61,6 +61,10 @@ pub struct App {
     /// The audio window is open.
     pub audio: Option<AudioSettings>,
     pub phones_open: bool,
+    /// The start screen's form.
+    pub start: crate::app_start::StartState,
+    /// The new show is being set up: which step.
+    pub setup: Option<crate::app_setup::Step>,
     pub importing: Option<crate::app_import::Importing>,
     /// The NDI name being typed.
     pub(crate) ndi_name: Option<String>,
@@ -107,6 +111,8 @@ impl App {
             edit: None,
             audio: None,
             phones_open: false,
+            start: Default::default(),
+            setup: None,
             importing: None,
             ndi_name: None,
             about_open: false,
@@ -194,6 +200,7 @@ impl App {
         // Absolute: a restarted window may start in another folder.
         let path = std::path::absolute(&path).unwrap_or(path);
         self.settings.remember(&path);
+        self.finish_setup();
         self.mode = Mode::Edit;
         self.edit = show.songs.first().map(|s| s.id);
         self.undo.clear();
@@ -220,6 +227,9 @@ impl App {
             .save_file()
         {
             self.create(&p);
+            if self.doc.is_some() {
+                self.start_setup();
+            }
         }
     }
 
@@ -274,6 +284,7 @@ impl App {
         if ok {
             self.doc = None;
             self.mode = Mode::Edit;
+            self.finish_setup();
         }
         ok
     }
@@ -373,7 +384,8 @@ impl App {
         }
         self.take_spoken();
         let editable = self.mode == Mode::Edit;
-        if self.doc.is_some() && self.ask.is_none() {
+        // Not while setting up: Space would start a song.
+        if self.doc.is_some() && self.ask.is_none() && self.setup.is_none() {
             self.keys(ctx);
         }
         // A text field undoes its own typing.
@@ -477,7 +489,9 @@ impl App {
                 .fill(theme::PANEL)
                 .inner_margin(egui::Margin::symmetric(12, y))
         };
-        if self.doc.is_some() {
+        let setup = self.setup.filter(|_| self.doc.is_some());
+        let main = self.doc.is_some() && setup.is_none();
+        if main {
             egui::Panel::top("top_bar")
                 .frame(bar(8))
                 .show(ui, |ui| self.top_bar(ui));
@@ -486,7 +500,7 @@ impl App {
             .frame(bar(5))
             .show(ui, |ui| self.status_bar(ui));
         let editing = self.mode == Mode::Edit;
-        if self.doc.is_some() {
+        if main {
             egui::Panel::bottom("transport")
                 .frame(bar(8))
                 .show(ui, |ui| self.transport(ui));
@@ -499,14 +513,17 @@ impl App {
                     false => self.setlist_show(ui),
                 });
         }
+        // Start screen and setup fill the window with their banner.
+        let margin = match main {
+            true => egui::Margin::symmetric(18, 14),
+            false => egui::Margin::ZERO,
+        };
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(18, 14)),
-            )
+            .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(margin))
             .show(ui, |ui| {
-                if self.doc.is_none() {
+                if let Some(step) = setup {
+                    self.setup_page(ui, step);
+                } else if self.doc.is_none() {
                     self.start_page(ui);
                 } else if editing {
                     self.edit_page(ui);
@@ -514,14 +531,15 @@ impl App {
                     self.show_page(ui);
                 }
             });
-        if editing {
+        if editing && setup.is_none() {
             self.audio_window(ui.ctx());
             self.check_window(ui.ctx());
             self.sync_window(ui.ctx());
             self.screen_settings(ui.ctx());
-            self.import_window(ui.ctx());
             self.about_window(ui.ctx());
         }
+        // Also during the setup: a Blueprint file with several setlists asks which.
+        self.import_window(ui.ctx());
         self.screen_window(ui.ctx());
         self.phones_window(ui.ctx());
         self.ask_window(ui.ctx());

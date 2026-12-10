@@ -284,10 +284,9 @@ impl App {
     }
 
     pub(crate) fn audio_window(&mut self, ctx: &egui::Context) {
-        let Some(mut s) = self.audio.clone() else {
+        if self.audio.is_none() {
             return;
-        };
-        let before = s.clone();
+        }
         let mut open = true;
         egui::Window::new("Audio outputs")
             .open(&mut open)
@@ -299,41 +298,52 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("These settings belong to this computer, not to the show.");
                 ui.add_space(6.0);
-                let name = s.device.clone().unwrap_or("System default".into());
-                ComboBox::from_label("Device")
-                    .selected_text(name)
-                    .width(300.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut s.device, None, "System default");
-                        for d in &self.status.devices {
-                            ui.selectable_value(&mut s.device, Some(d.name.clone()), &d.name);
-                        }
-                    });
-                let a = &self.status.audio;
-                match &a.error {
-                    Some(e) => ui.colored_label(theme::ERROR, format!("No sound: {e}")),
-                    None => ui.label(
-                        RichText::new(format!("{} Hz, {} outputs", a.rate, a.channels))
-                            .color(theme::MUTED),
-                    ),
-                };
-                let known = match &s.device {
-                    Some(n) => self.status.devices.iter().find(|d| d.name == *n),
-                    None => None,
-                };
-                let most = known
-                    .map_or(a.channels, |d| d.channels)
-                    .max(highest(&s))
-                    .clamp(2, 64) as u16;
-                outputs(ui, "Click", &mut s.click_out, &mut s.click_db, most);
-                outputs(ui, "Announcements", &mut s.say_out, &mut s.say_db, most);
+                self.audio_settings(ui);
             });
+        if !open {
+            self.audio = None;
+        }
+    }
+
+    /// Device and outputs of `self.audio`; changes go to the engine.
+    pub(crate) fn audio_settings(&mut self, ui: &mut Ui) {
+        let Some(mut s) = self.audio.clone() else {
+            return;
+        };
+        let before = s.clone();
+        let name = s.device.clone().unwrap_or("System default".into());
+        ComboBox::from_label("Device")
+            .selected_text(name)
+            .width(300.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.device, None, "System default");
+                for d in &self.status.devices {
+                    ui.selectable_value(&mut s.device, Some(d.name.clone()), &d.name);
+                }
+            });
+        let a = &self.status.audio;
+        match &a.error {
+            Some(e) => ui.colored_label(theme::ERROR, format!("No sound: {e}")),
+            None => ui.label(
+                RichText::new(format!("{} Hz, {} outputs", a.rate, a.channels)).color(theme::MUTED),
+            ),
+        };
+        let known = match &s.device {
+            Some(n) => self.status.devices.iter().find(|d| d.name == *n),
+            None => None,
+        };
+        let most = known
+            .map_or(a.channels, |d| d.channels)
+            .max(highest(&s))
+            .clamp(2, 64) as u16;
+        outputs(ui, "Click", &mut s.click_out, &mut s.click_db, most);
+        outputs(ui, "Announcements", &mut s.say_out, &mut s.say_db, most);
         if s != before {
             self.send(ToEngine::Audio {
                 settings: s.clone(),
             });
         }
-        self.audio = open.then_some(s);
+        self.audio = Some(s);
     }
 }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.3
+
+- A start screen like in the other suite apps: New show, Open show, From Blueprint and the recent
+  shows (a show that is gone says so), over a banner.
+- New show: name and place in a form (Documents/Maestro unless another is chosen). From Blueprint:
+  the show is named after the setlist and gets its songs.
+- A new show runs through a setup: Audio (device, click and announcement outputs), Screen (monitor
+  and NDI), Timecode (source and remote control), Ready (what is set up). "Skip setup" goes to EDIT
+  at once; everything stays changeable with the buttons Audio outputs, Screen and Timecode. Keys
+  do not start songs during the setup.
+
 ## 0.8.2
 
 - A test that measures how the NDI runtime counts receivers. The notes of 0.8.0 that the runtime

@@ -118,3 +118,16 @@ Offen:
 - NDI-Lizenz geprüft (0.8.1): Markenhinweis, Link auf ndi.video, Info-Box, NOTICE in allen Downloads. Vor dem
   Release bei NDI klären: genügt MIT/Apache plus NOTICE, und dürfen die aus den NDI-Headern nachgebauten Strukturen
   im öffentlichen Repo stehen?
+
+## Startbildschirm und Einrichtung (0.8.3) – UI-Tests mit Bildern
+
+- Startbildschirm wie Lantern/Pulse: New show, Open show, From Blueprint, zuletzt geöffnete Shows (eine fehlende
+  meldet „Not there any more“), Banner in Maestros Orange. Geprüft in 1280×800 und 1024×640.
+- New show: Formular mit Name und Ort; die Datei wird angelegt und gemerkt. From Blueprint: Name aus der Setlist,
+  Songs übernommen.
+- Einrichtung Audio → Screen → Timecode → Ready, Back/Next behalten die Wahl, „Skip setup“; Leertaste startet
+  währenddessen keinen Song; danach EDIT ohne offene Fenster. Nach Close show wieder der Startbildschirm.
+
+Offen:
+
+- Nur im Test-Fenster geprüft, nicht im echten Programm mit Engine (Geräteliste, Monitore, MTC-Partner).

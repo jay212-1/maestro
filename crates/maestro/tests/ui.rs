@@ -21,10 +21,14 @@ fn config() {
 }
 
 fn harness() -> Harness<'static, App> {
+    harness_sized(1280.0, 800.0)
+}
+
+fn harness_sized(w: f32, h: f32) -> Harness<'static, App> {
     config();
     let mut app = App::new(&egui::Context::default(), None, false);
     app.dialogs = false;
-    let mut b = Harness::builder().with_size(egui::vec2(1280.0, 800.0));
+    let mut b = Harness::builder().with_size(egui::vec2(w, h));
     if std::env::var_os("MAESTRO_SHOTS").is_some() {
         b = b.wgpu();
     }
@@ -61,7 +65,142 @@ fn start_page() {
     let mut h = harness();
     h.get_by_label("New show");
     h.get_by_label("Open show");
+    h.get_by_label("From Blueprint");
     shot(&mut h, "start");
+    // A show that is gone says so.
+    let gone = std::env::temp_dir().join("maestro-gone-4711/Gone.maestro");
+    h.state_mut().settings.recent.insert(0, gone);
+    settle(&mut h);
+    shot(&mut h, "start-recent");
+    h.get_by_label("Gone").click();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Not there any more").is_some());
+    assert!(h.state().doc.is_none());
+    h.state_mut().settings.recent.remove(0);
+}
+
+/// The form makes the show; the setup goes through audio, screen and
+/// timecode; nothing in it starts a song.
+#[test]
+fn a_new_show_is_set_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    h.state_mut().status.devices.push(Device {
+        name: "Test".into(),
+        channels: 8,
+    });
+    h.get_by_label("New show").click();
+    settle(&mut h);
+    h.state_mut().start.location = dir.path().to_path_buf();
+    settle(&mut h);
+    // Without a name it cannot be made.
+    assert!(h.query_by_label("Give the show a name.").is_some());
+    h.state_mut().start.name = "Summer tour".into();
+    settle(&mut h);
+    shot(&mut h, "new-show");
+    h.get_by_label("Create show").click();
+    settle(&mut h);
+    let file = dir.path().join("Summer tour.maestro");
+    assert!(file.is_file());
+    assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Audio));
+    assert_eq!(h.state().doc.as_ref().unwrap().show.name, "Summer tour");
+    shot(&mut h, "setup-audio");
+    // The setup hides EDIT: no File menu, and Space does not start a song.
+    assert!(h.query_by_label("File").is_none());
+    h.key_press(egui::Key::Space);
+    settle(&mut h);
+    assert!(!sent(&mut h).iter().any(|m| matches!(m, ToEngine::Go)));
+    // An output for the announcements.
+    h.get_by_label("Device").click();
+    settle(&mut h);
+    h.get_by_label("Test").click();
+    settle(&mut h);
+    let audio = sent(&mut h)
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            ToEngine::Audio { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(audio.device.as_deref(), Some("Test"));
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Screen));
+    h.get_by_label("Monitor");
+    shot(&mut h, "setup-screen");
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    h.get_by_label("MTC (network)").click();
+    settle(&mut h);
+    shot(&mut h, "setup-timecode");
+    assert!(sent(&mut h).iter().any(|m| matches!(m,
+        ToEngine::Sync { settings } if settings.source == mae_core::ipc::TcSource::Mtc)));
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    shot(&mut h, "setup-ready");
+    assert!(h.query_by_label("Empty – add songs in EDIT").is_some());
+    assert!(h.query_by_label_contains("MTC over the network").is_some());
+    // Back and forth keeps what was chosen.
+    h.get_by_label("Back").click();
+    settle(&mut h);
+    assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Timecode));
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("MTC over the network").is_some());
+    h.get_by_label("Go to the show").click();
+    settle(&mut h);
+    assert_eq!(h.state().setup, None);
+    h.get_by_label("File");
+    // The windows of the setup do not stay open.
+    assert!(h.state().audio.is_none());
+    assert!(h.query_by_label("Audio outputs").is_some());
+    assert!(h.query_by_label("Timecode and remote control").is_none());
+    // The show is remembered.
+    assert!(h
+        .state()
+        .settings
+        .recent
+        .first()
+        .is_some_and(|p| p.ends_with("Summer tour.maestro")));
+}
+
+/// A new show from Blueprint: named after the setlist, its songs in it.
+#[test]
+fn a_new_show_from_blueprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_sized(1024.0, 640.0);
+    let file = dir.path().join("Tour.showtime.json");
+    std::fs::write(
+        &file,
+        r#"{"format": "showtime-exchange", "version": 1, "generator": "Blueprint 1.0.1",
+            "songs": [{"title": "Midnight Train", "bpm": 98.0, "duration": 200.0}],
+            "setlists": [{"name": "Autumn 2027", "entries": [
+                {"kind": "song", "title": "Midnight Train"},
+                {"kind": "announcement", "title": "Hello Hamburg!"}]}]}"#,
+    )
+    .unwrap();
+    h.state_mut().open_new_form(Some(file));
+    h.state_mut().start.location = dir.path().to_path_buf();
+    settle(&mut h);
+    shot(&mut h, "new-show-blueprint");
+    assert_eq!(h.state().start.name, "Autumn 2027");
+    h.get_by_label("Create show").click();
+    settle(&mut h);
+    let d = h.state().doc.as_ref().unwrap();
+    assert_eq!(d.show.songs.len(), 2);
+    assert!(dir.path().join("Autumn 2027.maestro").is_file());
+    shot(&mut h, "setup-small");
+    h.get_by_label("Skip setup").click();
+    settle(&mut h);
+    assert_eq!(h.state().setup, None);
+    // Closing the show goes back to the start screen.
+    h.get_by_label("File").click();
+    settle(&mut h);
+    h.get_by_label_contains("Close show").click();
+    settle(&mut h);
+    h.get_by_label("From Blueprint");
+    shot(&mut h, "start-small");
 }
 
 #[test]

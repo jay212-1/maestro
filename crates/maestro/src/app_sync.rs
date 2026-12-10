@@ -26,7 +26,7 @@ pub struct TcEdit {
 
 /// The settings window.
 pub struct SyncWindow {
-    s: SyncSettings,
+    pub(crate) s: SyncSettings,
     allow: String,
     inputs: Vec<Device>,
     finding: Option<Receiver<Vec<Device>>>,
@@ -116,33 +116,32 @@ impl App {
     pub(crate) fn toggle_sync(&mut self) {
         self.sync = match self.sync {
             Some(_) => None,
-            None => {
-                let s = self.status.sync.clone();
-                let (tx, rx) = channel();
-                let ctx = self.ctx.clone();
-                let made = std::thread::Builder::new().spawn(move || {
-                    let _ = tx.send(mae_audio::check::inputs());
-                    ctx.request_repaint();
-                });
-                Some(SyncWindow {
-                    allow: s.allow.join(", "),
-                    s,
-                    inputs: Vec::new(),
-                    finding: made.is_ok().then_some(rx),
-                })
-            }
+            None => Some(self.sync_state()),
         };
     }
 
-    pub(crate) fn sync_window(&mut self, ctx: &egui::Context) {
-        let Some(w) = &mut self.sync else { return };
-        if let Some(all) = w.finding.as_ref().and_then(|f| f.try_recv().ok()) {
-            w.finding = None;
-            w.inputs = all;
+    /// The settings as the engine has them; looks for audio inputs.
+    pub(crate) fn sync_state(&self) -> SyncWindow {
+        let s = self.status.sync.clone();
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let made = std::thread::Builder::new().spawn(move || {
+            let _ = tx.send(mae_audio::check::inputs());
+            ctx.request_repaint();
+        });
+        SyncWindow {
+            allow: s.allow.join(", "),
+            s,
+            inputs: Vec::new(),
+            finding: made.is_ok().then_some(rx),
         }
-        let before = w.s.clone();
+    }
+
+    pub(crate) fn sync_window(&mut self, ctx: &egui::Context) {
+        if self.sync.is_none() {
+            return;
+        }
         let mut open = true;
-        let tc = &self.status.tc;
         egui::Window::new("Timecode and remote control")
             .open(&mut open)
             .collapsible(false)
@@ -153,65 +152,92 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("These settings belong to this computer, not to the show.");
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Timecode from");
-                    for s in TcSource::ALL {
-                        ui.selectable_value(&mut w.s.source, s, s.label());
-                    }
-                });
-                match w.s.source {
-                    TcSource::Off => {}
-                    TcSource::Mtc => mtc(ui, &mut w.s, tc),
-                    TcSource::Ltc => ltc(ui, w),
-                }
-                if w.s.source != TcSource::Off {
-                    ui.horizontal(|ui| {
-                        ui.label("Goes on by itself for");
-                        ui.add(DragValue::new(&mut w.s.freewheel_ms).range(0..=10_000).speed(10).suffix(" ms"));
-                        ui.add_space(12.0);
-                        ui.label("Timecode arrives late by");
-                        ui.add(DragValue::new(&mut w.s.latency_ms).range(-500..=500).suffix(" ms"));
-                    });
-                    if !tc.input.is_empty() {
-                        ui.label(RichText::new(&tc.input).color(theme::MUTED));
-                    }
-                    if let Some(e) = &tc.error {
-                        ui.colored_label(theme::ERROR, e);
-                    }
-                }
-                ui.separator();
-                ui.checkbox(&mut w.s.remote, "Take commands over HTTP and OSC");
-                if w.s.remote {
-                    let port = self.status.phones.urls.first().cloned().unwrap_or("http://<this computer>:7480".into());
-                    ui.label(
-                        RichText::new(format!(
-                            "{port}/api/v1/start?song=3   (also go, stop, next, previous, panic, resume)\nOSC on UDP port 7481: /maestro/start 3, /maestro/stop, ..."
-                        ))
-                        .monospace()
-                        .small(),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label("Only from");
-                        let r = ui.add(TextEdit::singleline(&mut w.allow).hint_text("all addresses").desired_width(260.0));
-                        r.on_hover_text("Addresses separated by commas, e.g. the Show Master computer. This computer may always.");
-                    });
-                    w.s.allow = w
-                        .allow
-                        .split([',', ' '])
-                        .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
-                        .map(String::from)
-                        .collect();
-                    if let Some(e) = &tc.remote_error {
-                        ui.colored_label(theme::ERROR, e);
-                    }
-                }
+                self.sync_settings(ui);
             });
+        if !open {
+            self.sync = None;
+        }
+    }
+
+    /// Timecode and remote control of `self.sync`; changes go to the engine.
+    pub(crate) fn sync_settings(&mut self, ui: &mut Ui) {
+        let Some(w) = &mut self.sync else { return };
+        if let Some(all) = w.finding.as_ref().and_then(|f| f.try_recv().ok()) {
+            w.finding = None;
+            w.inputs = all;
+        }
+        let before = w.s.clone();
+        let tc = &self.status.tc;
+        ui.horizontal(|ui| {
+            ui.label("Timecode from");
+            for s in TcSource::ALL {
+                ui.selectable_value(&mut w.s.source, s, s.label());
+            }
+        });
+        match w.s.source {
+            TcSource::Off => {}
+            TcSource::Mtc => mtc(ui, &mut w.s, tc),
+            TcSource::Ltc => ltc(ui, w),
+        }
+        if w.s.source != TcSource::Off {
+            ui.horizontal(|ui| {
+                ui.label("Goes on by itself for");
+                ui.add(
+                    DragValue::new(&mut w.s.freewheel_ms)
+                        .range(0..=10_000)
+                        .speed(10)
+                        .suffix(" ms"),
+                );
+                ui.add_space(12.0);
+                ui.label("Timecode arrives late by");
+                ui.add(
+                    DragValue::new(&mut w.s.latency_ms)
+                        .range(-500..=500)
+                        .suffix(" ms"),
+                );
+            });
+            if !tc.input.is_empty() {
+                ui.label(RichText::new(&tc.input).color(theme::MUTED));
+            }
+            if let Some(e) = &tc.error {
+                ui.colored_label(theme::ERROR, e);
+            }
+        }
+        ui.separator();
+        ui.checkbox(&mut w.s.remote, "Take commands over HTTP and OSC");
+        if w.s.remote {
+            let port = self
+                .status
+                .phones
+                .urls
+                .first()
+                .cloned()
+                .unwrap_or("http://<this computer>:7480".into());
+            ui.label(
+                RichText::new(format!(
+                    "{port}/api/v1/start?song=3   (also go, stop, next, previous, panic, resume)\nOSC on UDP port 7481: /maestro/start 3, /maestro/stop, ..."
+                ))
+                .monospace()
+                .small(),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Only from");
+                let r = ui.add(TextEdit::singleline(&mut w.allow).hint_text("all addresses").desired_width(260.0));
+                r.on_hover_text("Addresses separated by commas, e.g. the Show Master computer. This computer may always.");
+            });
+            w.s.allow = w
+                .allow
+                .split([',', ' '])
+                .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
+                .map(String::from)
+                .collect();
+            if let Some(e) = &tc.remote_error {
+                ui.colored_label(theme::ERROR, e);
+            }
+        }
         let s = w.s.clone();
         if s != before {
             self.send(ToEngine::Sync { settings: s });
-        }
-        if !open {
-            self.sync = None;
         }
     }
 }
