@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.6
+
+- Robustness tests for the shared RTP-MIDI and timecode readers: 300,000 random, cut-off and corrupted packets without a crash (the same tests as in Show Master and Lantern).
+- `chase.rs` formatted like Show Master's copy.
+
 ## 0.8.5
 
 - Timecode: the click follows to well under a millisecond. The lock is timed by the least late of

@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "mae-audio"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "cpal",
  "hound",
@@ -2200,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "mae-core"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "dirs",
  "serde",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "mae-engine"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "cpal",
  "getrandom 0.3.4",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "mae-net"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "axum",
  "futures-util",
@@ -2248,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "mae-view"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "egui",
  "mae-core",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "maestro"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "dirs",
  "eframe",
@@ -3778,7 +3778,7 @@ dependencies = [
 
 [[package]]
 name = "sm-mdns"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "gethostname",
  "mdns-sd",
@@ -3789,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "sm-rtpmidi"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -3797,7 +3797,7 @@ dependencies = [
 
 [[package]]
 name = "sm-timecode"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "serde",
  "serde_json",
