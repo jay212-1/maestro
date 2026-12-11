@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.5
+
+- Timecode: the click follows to well under a millisecond. The lock is timed by the least late of
+  the lock frames, and while locked the position follows the earliest arrivals (network delay is
+  only ever late); it is corrected beyond 2 ms instead of a quarter frame (10 ms at 25 fps). A test
+  sends MTC over RTP-MIDI and measures the click against it: before up to 4 ms off on this
+  computer alone, now below 1 ms.
+- With Show Master 1.2.0 the click also meets Show Master's sound: Show Master used to send its
+  timecode about two audio buffers early (20–40 ms), so the click came that much too early.
+
 ## 0.8.4
 
 - Tests: the check how far the song position estimate moves allows half a frame (8 ms) instead of

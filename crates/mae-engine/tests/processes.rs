@@ -363,6 +363,97 @@ fn timecode_picks_the_song_and_where_it_is() {
     e.thread.join().unwrap();
 }
 
+/// Timecode over RTP-MIDI to the click, to the millisecond: where the
+/// engine puts the song against where the timecode says it is.
+#[test]
+fn the_click_meets_the_timecode_within_two_milliseconds() {
+    use mae_core::ipc::{SyncSettings, TcSource};
+    use mae_core::show::{Show, Song};
+    let dir = tempfile::tempdir().unwrap();
+    let sync = SyncSettings {
+        source: TcSource::Mtc,
+        rtp_name: "Maestro Exact".into(),
+        rtp_port: 0,
+        ..SyncSettings::default()
+    };
+    std::fs::write(
+        dir.path().join("sync.json"),
+        serde_json::to_vec(&sync).unwrap(),
+    )
+    .unwrap();
+    let e = engine_in(dir);
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    let show = Show {
+        songs: vec![Song {
+            id: 1,
+            title: "Song".into(),
+            bars: 0,
+            count_in: 0,
+            tc_start: "01:00:00:00".parse().ok(),
+            ..Song::default()
+        }],
+        ..Show::default()
+    };
+    send(
+        &mut w,
+        &ToEngine::Load {
+            show: Box::new(show),
+            dir: PathBuf::from("/nowhere"),
+        },
+    );
+    let s = status(&mut r, |s| s.tc.input.contains("port"));
+    let Some(port) =
+        s.tc.input
+            .split("port ")
+            .nth(1)
+            .and_then(|p| p.split(')').next())
+    else {
+        return;
+    };
+    let mut c = sm_rtpmidi::SessionConfig::new("Exact");
+    c.port = 0;
+    let sender = sm_rtpmidi::Session::start(c).unwrap();
+    sender
+        .connect(format!("127.0.0.1:{port}").parse().unwrap())
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while sender
+        .peers()
+        .iter()
+        .all(|p| p.state != sm_rtpmidi::PeerState::Connected)
+    {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no connection");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // One second before the song, then six seconds of it.
+    let hour = 3600 * 25;
+    let (truth, starts) = std::thread::scope(|scope| {
+        let t0 = std::time::Instant::now();
+        scope.spawn(|| mtc(&sender, hour - 25, 175));
+        let truth = t0 + Duration::from_secs(1);
+        // Once locked and settled, the song start each status implies.
+        status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.secs > 2.0));
+        let mut starts = Vec::new();
+        while t0.elapsed() < Duration::from_secs(6) {
+            let s = status(&mut r, |s| s.playing.is_some());
+            let at = std::time::Instant::now();
+            starts.push(at - Duration::from_secs_f64(s.playing.unwrap().secs));
+        }
+        (truth, starts)
+    });
+    // Statuses arrive late, never early: the earliest is the engine's start.
+    let start = starts.into_iter().min().unwrap();
+    let off = match start > truth {
+        true => (start - truth).as_secs_f64(),
+        false => -(truth - start).as_secs_f64(),
+    };
+    println!("the click is {:+.2} ms off the timecode", off * 1000.0);
+    assert!(off.abs() < 0.002, "{:+.2} ms", off * 1000.0);
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}
+
 /// A request to Show Master on this computer.
 fn sm(port: u16, method: &str, path: &str, body: &str) -> String {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
