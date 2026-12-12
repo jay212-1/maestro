@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+- EDIT shows the song at a glance: a timeline ("What happens") with the count-in, the tempo
+  sections (BPM, time signature, glides), the bars, every cue with its streamer and announcement,
+  the time, and while the song plays where it is. Hovering a cue tells its details; clicking it
+  jumps to its row.
+- A line under the title sums the song up: tempo, length, count-in, cues and how it starts.
+- The song's settings are in cards instead of one long list: Click (length, count-in, spoken,
+  clicks per beat), Start (timecode, wait after GO), Tempo, Cues and announcements. The show
+  settings likewise: Show, Click sound, Conductor screen.
+- The setlist shows under each song its tempo, time signature, length and whether GO or the
+  timecode starts it; the song playing is marked.
+
 ## 0.9.0
 
 - French announcements: "Speak" now has German, English and French voices. On a Mac a voice for

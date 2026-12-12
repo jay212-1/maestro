@@ -40,6 +40,22 @@ fn section(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).strong().color(theme::BRAND));
 }
 
+/// A titled card: one thing of the song.
+fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(10.0);
+    egui::Frame::new()
+        .fill(theme::CARD)
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong().color(theme::BRAND));
+            ui.add_space(6.0);
+            add(ui)
+        })
+        .inner
+}
+
 pub(crate) fn color(name: &str) -> egui::Color32 {
     match name {
         "red" => theme::ERROR,
@@ -50,6 +66,58 @@ pub(crate) fn color(name: &str) -> egui::Color32 {
         "purple" => egui::Color32::from_rgb(168, 85, 247),
         _ => theme::MUTED,
     }
+}
+
+/// A song in the setlist: number and title, and below what it is.
+fn setlist_row(
+    ui: &mut Ui,
+    i: usize,
+    s: &Song,
+    line: &str,
+    on: bool,
+    playing: bool,
+) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), 42.0);
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+    let label = format!("{}  {}", i + 1, title(s));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
+    let fill = match (on, r.hovered()) {
+        (true, _) => ui.visuals().selection.bg_fill,
+        (false, true) => theme::CARD,
+        (false, false) => egui::Color32::TRANSPARENT,
+    };
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 5, fill);
+    let ink = match (playing, s.is_text()) {
+        (true, _) => theme::OK,
+        (false, true) => theme::MUTED,
+        (false, false) => theme::TEXT,
+    };
+    let font = match s.is_text() {
+        true => egui::FontId::proportional(14.0),
+        false => egui::FontId::proportional(15.0),
+    };
+    let x = rect.left() + 10.0;
+    p.text(
+        egui::pos2(x, rect.top() + 13.0),
+        egui::Align2::LEFT_CENTER,
+        &label,
+        font,
+        ink,
+    );
+    let sub = if playing {
+        format!("playing  ·  {line}")
+    } else {
+        line.to_string()
+    };
+    p.text(
+        egui::pos2(x + 18.0, rect.top() + 30.0),
+        egui::Align2::LEFT_CENTER,
+        sub,
+        egui::FontId::proportional(11.0),
+        if on { theme::TEXT } else { theme::MUTED },
+    );
+    r
 }
 
 impl App {
@@ -136,24 +204,22 @@ impl App {
             }
         });
         let playing = self.status.playing.as_ref().map(|p| p.song);
+        let rate = before.rate;
+        let lengths = &mut self.lengths;
+        lengths.retain(|id, _| songs.iter().any(|s| s.id == *id));
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (i, s) in songs.iter().enumerate() {
-                let mut t = RichText::new(format!("{}  {}", i + 1, title(s)));
-                if s.is_text() {
-                    t = t.italics().color(theme::MUTED);
-                }
-                if playing == Some(s.id) {
-                    t = t.color(theme::OK);
-                }
-                let b = egui::Button::selectable(edit == Some(s.id), t).truncate();
-                let size = egui::vec2(ui.available_width(), 28.0);
-                let left = egui::Layout::left_to_right(egui::Align::Center).with_main_justify(true);
-                let r = ui.allocate_ui_with_layout(
-                    size,
-                    left.with_main_align(egui::Align::Min),
-                    |ui| ui.add(b),
-                );
-                if r.inner.clicked() {
+                let len = match lengths.get(&s.id) {
+                    Some((was, len)) if was == s => *len,
+                    _ => {
+                        let len = Timeline::new(s).end;
+                        lengths.insert(s.id, (s.clone(), len));
+                        len
+                    }
+                };
+                let line = crate::app_timeline::setlist_line(s, len, rate);
+                let on = edit == Some(s.id);
+                if setlist_row(ui, i, s, &line, on, playing == Some(s.id)).clicked() {
                     edit = Some(s.id);
                 }
             }
@@ -179,6 +245,18 @@ impl App {
         let mut voice = self.settings.voice;
         let tc_edit = &mut self.tc_edit;
         let rate = doc.show.rate;
+        let shown = &mut self.edit_time;
+        let now = self
+            .status
+            .playing
+            .as_ref()
+            .filter(|p| Some(p.song) == id)
+            .and_then(|_| self.clock.secs(Instant::now()));
+        if now.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(40));
+        }
+        // A cue clicked on the timeline: its row gets the focus.
+        let mut focus = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             match doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
                 Some(song) if song.is_text() => crate::app_screen::text_entry(ui, song),
@@ -190,10 +268,28 @@ impl App {
                         song.tempo.sort_by_key(|t| t.bar);
                         song.cues.sort_by_key(|c| (c.bar, c.beat));
                     }
-                    song_head(ui, song);
-                    crate::app_sync::song_timecode(ui, song, rate, tc_edit);
-                    tempo_table(ui, song, &mut self.taps);
-                    cue_table(ui, song, &busy, &mut voice, &mut acts);
+                    let time = shown.get(song).clone();
+                    song_head(ui, song, &time);
+                    card(ui, "What happens", |ui| {
+                        if let Some(i) = crate::app_timeline::strip(ui, song, &time, now) {
+                            focus = Some(i);
+                        }
+                        legend(ui);
+                    });
+                    ui.columns(2, |c| {
+                        card(&mut c[0], "Click", |ui| click_settings(ui, song, &time));
+                        card(&mut c[1], "Start", |ui| {
+                            crate::app_sync::song_timecode(ui, song, rate, tc_edit);
+                            ui.checkbox(&mut song.lead, "Wait 0.5 s after GO")
+                                .on_hover_text(
+                                    "Gives wireless receivers time, so the first click is not lost",
+                                );
+                        });
+                    });
+                    card(ui, "Tempo", |ui| tempo_table(ui, song, &mut self.taps));
+                    card(ui, "Cues and announcements", |ui| {
+                        cue_table(ui, song, &busy, &mut voice, &mut acts, focus)
+                    });
                 }
                 None => show_settings(ui, &mut doc.show),
             }
@@ -393,99 +489,150 @@ fn outputs(ui: &mut Ui, what: &str, outs: &mut Vec<u16>, db: &mut f32, most: u16
 }
 
 fn show_settings(ui: &mut Ui, show: &mut Show) {
-    let l = ui.label("Show name");
-    ui.add(TextEdit::singleline(&mut show.name).desired_width(420.0))
+    card(ui, "Show", |ui| {
+        let l = ui.label(RichText::new("Show name").small().color(theme::MUTED));
+        ui.add(TextEdit::singleline(&mut show.name).desired_width(f32::INFINITY))
+            .labelled_by(l.id);
+        ui.add_space(6.0);
+        let l = ui.label(RichText::new("Notes").small().color(theme::MUTED));
+        ui.add(
+            TextEdit::multiline(&mut show.notes)
+                .desired_width(f32::INFINITY)
+                .desired_rows(4),
+        )
         .labelled_by(l.id);
-    ui.add_space(8.0);
-    let l = ui.label("Notes");
-    ui.add(
-        TextEdit::multiline(&mut show.notes)
-            .desired_width(420.0)
-            .desired_rows(5),
-    )
-    .labelled_by(l.id);
-    ui.add_space(8.0);
-    crate::app_sync::show_rate(ui, &mut show.rate);
-    section(ui, "Click sound");
-    let c = &mut show.click;
-    ui.horizontal(|ui| {
-        for s in ClickSound::ALL {
-            ui.selectable_value(&mut c.sound, s, s.label());
-        }
+        ui.add_space(6.0);
+        crate::app_sync::show_rate(ui, &mut show.rate);
     });
-    for (db, text) in [
-        (&mut c.accent_db, "First beat"),
-        (&mut c.beat_db, "Other beats"),
-        (&mut c.sub_db, "Between the beats"),
-    ] {
-        ui.add(Slider::new(db, -40.0..=0.0).suffix(" dB").text(text));
-    }
-    ui.label(
-        RichText::new("Changes are heard at the next start of a song.")
-            .small()
-            .color(theme::MUTED),
-    );
-    crate::app_screen::show_screen(ui, show);
+    card(ui, "Click sound", |ui| {
+        let c = &mut show.click;
+        ui.horizontal(|ui| {
+            for s in ClickSound::ALL {
+                ui.selectable_value(&mut c.sound, s, s.label());
+            }
+        });
+        for (db, text) in [
+            (&mut c.accent_db, "First beat"),
+            (&mut c.beat_db, "Other beats"),
+            (&mut c.sub_db, "Between the beats"),
+        ] {
+            ui.add(Slider::new(db, -40.0..=0.0).suffix(" dB").text(text));
+        }
+        ui.label(
+            RichText::new("Changes are heard at the next start of a song.")
+                .small()
+                .color(theme::MUTED),
+        );
+    });
+    card(ui, "Conductor screen", |ui| {
+        crate::app_screen::show_screen(ui, show)
+    });
 }
 
-fn song_head(ui: &mut Ui, song: &mut Song) {
-    let l = ui.label("Title");
+fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline) {
+    let l = ui.label(RichText::new("Title").small().color(theme::MUTED));
     ui.add(
         TextEdit::singleline(&mut song.title)
-            .desired_width(420.0)
+            .desired_width(f32::INFINITY)
             .font(egui::TextStyle::Heading),
     )
     .labelled_by(l.id);
-    let l = ui.label("Notes (shown in show mode)");
+    let mut facts = vec![crate::app_timeline::tempo_line(song)];
+    facts.push(match song.bars {
+        0 => "until stopped".into(),
+        n => format!("{n} bars, {}", mmss(time.end)),
+    });
+    if song.count_in > 0 {
+        let spoken = if song.spoken_count { ", spoken" } else { "" };
+        facts.push(format!("count-in {} bar(s){spoken}", song.count_in));
+    }
+    facts.push(format!("{} cue(s)", song.cues.len()));
+    facts.push(match song.tc_start {
+        Some(_) => "starts with the timecode".into(),
+        None => "starts with GO".into(),
+    });
+    ui.label(RichText::new(facts.join("  ·  ")).color(theme::MUTED));
+    ui.add_space(4.0);
+    let l = ui.label(
+        RichText::new("Notes (shown in show mode)")
+            .small()
+            .color(theme::MUTED),
+    );
     ui.add(
         TextEdit::multiline(&mut song.notes)
-            .desired_width(420.0)
+            .desired_width(f32::INFINITY)
             .desired_rows(2),
     )
     .labelled_by(l.id);
-    ui.add_space(8.0);
+}
+
+/// What the colours of the timeline mean.
+fn legend(ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.label("Bars");
-        ui.add(
-            DragValue::new(&mut song.bars)
-                .range(0..=MAX_BARS)
-                .custom_formatter(|n, _| match n as u32 {
-                    0 => "until stopped".into(),
-                    n => n.to_string(),
-                })
-                .custom_parser(|s| match s.trim() {
-                    "until stopped" => Some(0.0),
-                    s => s.parse().ok(),
-                }),
-        )
-        .on_hover_text("0: the click runs until it is stopped");
-        if song.bars > 0 {
-            let len = Timeline::new(song).end;
-            ui.label(RichText::new(mmss(len)).color(theme::MUTED))
-                .on_hover_text("Length, with the count-in");
+        for (c, t) in [
+            (theme::LINE, "count-in"),
+            (theme::ACCENT, "tempo"),
+            (theme::TEXT, "cue"),
+            (theme::MUTED, "streamer"),
+            (theme::WARN, "announcement"),
+        ] {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2, c);
+            ui.label(RichText::new(t).small().color(theme::MUTED));
+            ui.add_space(6.0);
         }
-        ui.add_space(12.0);
-        ui.label("Count-in bars");
-        ui.add(DragValue::new(&mut song.count_in).range(0..=8).speed(0.05));
-        ui.add_enabled(
-            song.count_in > 0,
-            egui::Checkbox::new(&mut song.spoken_count, "Spoken"),
-        )
-        .on_hover_text(
-            "The computer's voice counts the count-in instead of the click \
-             (see Announcements)",
-        );
-        ui.add_space(12.0);
-        ui.label("Clicks per beat");
-        ui.add(
-            DragValue::new(&mut song.subdivision)
-                .range(1..=4)
-                .speed(0.03),
-        );
-        ui.add_space(12.0);
-        ui.checkbox(&mut song.lead, "Wait 0.5 s after GO")
-            .on_hover_text("Gives wireless receivers time, so the first click is not lost");
     });
+}
+
+fn click_settings(ui: &mut Ui, song: &mut Song, time: &Timeline) {
+    Grid::new("click")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Length");
+            ui.horizontal(|ui| {
+                ui.add(
+                    DragValue::new(&mut song.bars)
+                        .range(0..=MAX_BARS)
+                        .custom_formatter(|n, _| match n as u32 {
+                            0 => "until stopped".into(),
+                            n => n.to_string(),
+                        })
+                        .custom_parser(|s| match s.trim() {
+                            "until stopped" => Some(0.0),
+                            s => s.parse().ok(),
+                        }),
+                )
+                .on_hover_text("0: the click runs until it is stopped");
+                ui.label("bars");
+                if song.bars > 0 {
+                    ui.label(RichText::new(mmss(time.end)).color(theme::MUTED))
+                        .on_hover_text("Length, with the count-in");
+                }
+            });
+            ui.end_row();
+            ui.label("Count-in");
+            ui.horizontal(|ui| {
+                ui.add(DragValue::new(&mut song.count_in).range(0..=8).speed(0.05));
+                ui.label("bars");
+                ui.add_enabled(
+                    song.count_in > 0,
+                    egui::Checkbox::new(&mut song.spoken_count, "Spoken"),
+                )
+                .on_hover_text(
+                    "The computer's voice counts the count-in instead of the click \
+                 (see Announcements)",
+                );
+            });
+            ui.end_row();
+            ui.label("Clicks per beat");
+            ui.add(
+                DragValue::new(&mut song.subdivision)
+                    .range(1..=4)
+                    .speed(0.03),
+            );
+            ui.end_row();
+        });
 }
 
 type Taps = Vec<(usize, Instant)>;
@@ -509,7 +656,6 @@ fn tap(taps: &mut Taps, row: usize, now: Instant) -> Option<f64> {
 }
 
 fn tempo_table(ui: &mut Ui, song: &mut Song, taps: &mut Taps) {
-    section(ui, "Tempo");
     let (mut remove, n) = (None, song.tempo.len());
     Grid::new("tempo").spacing([12.0, 6.0]).show(ui, |ui| {
         for h in ["From bar", "BPM (quarters)", "Time", "", "", ""] {
@@ -621,8 +767,8 @@ fn cue_table(
     busy: &[String],
     voice: &mut Voice,
     acts: &mut Vec<Act>,
+    focus: Option<usize>,
 ) {
-    section(ui, "Cues and announcements");
     let mut remove = None;
     Grid::new("cues").spacing([12.0, 6.0]).show(ui, |ui| {
         if !song.cues.is_empty() {
@@ -645,10 +791,16 @@ fn cue_table(
             ui.add(DragValue::new(&mut c.beat).range(1..=32).speed(0.05));
             ui.add_sized([44.0, 26.0], TextEdit::singleline(&mut c.number))
                 .on_hover_text("Cue number, shown with the song title");
-            ui.add_sized(
+            let name = ui.add_sized(
                 [180.0, 26.0],
-                TextEdit::singleline(&mut c.text).hint_text("Chorus"),
+                TextEdit::singleline(&mut c.text)
+                    .hint_text("Chorus")
+                    .id_salt(("cue_text", i)),
             );
+            if focus == Some(i) {
+                name.request_focus();
+                name.scroll_to_me(Some(egui::Align::Center));
+            }
             let name = if c.color.is_empty() { "none" } else { &c.color };
             ComboBox::from_id_salt(("color", i))
                 .width(80.0)

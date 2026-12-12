@@ -328,6 +328,9 @@ fn songs_are_edited_and_undone() {
     let mut h = harness();
     concert(&mut h, dir.path());
     shot(&mut h, "song");
+    h.get_by_label("Add cue").scroll_to_me();
+    settle(&mut h);
+    shot(&mut h, "song-cues");
     h.get_by_label("Delete").click();
     settle(&mut h);
     let titles = |h: &Harness<'static, App>| {
@@ -348,9 +351,13 @@ fn songs_are_edited_and_undone() {
     assert_eq!(titles(&h), "Opening,Finale,Finale copy,Midnight Train");
     h.get_by_label("Add song").click();
     settle(&mut h);
-    h.get_by_label("Add cue").click();
-    h.get_by_label("Add tempo change").click();
-    settle(&mut h);
+    // Below the timeline: scrolled to first.
+    for b in ["Add cue", "Add tempo change"] {
+        h.get_by_label(b).scroll_to_me();
+        settle(&mut h);
+        h.get_by_label(b).click();
+        settle(&mut h);
+    }
     let d = h.state().doc.as_ref().unwrap();
     let s = d.show.song(h.state().edit.unwrap()).unwrap();
     assert_eq!((s.cues.len(), s.tempo.len()), (1, 2));
@@ -880,7 +887,8 @@ fn announcement_files_and_the_spoken_count_in() {
     h.get_by_label("Announcements").click();
     settle(&mut h);
     assert!(h.query_by_label("The numbers 1 to 4 are ready.").is_some());
-    assert_eq!(h.query_all_by_label("count-in").count(), 4);
+    // Four files, and the timeline's legend.
+    assert_eq!(h.query_all_by_label("count-in").count(), 5);
     assert!(h.query_by_label("unused").is_some());
     assert!(h.query_by_label("2.0 s").is_some());
     shot(&mut h, "announcement-files");

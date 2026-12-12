@@ -41,7 +41,7 @@ there). No release without Jan's go-ahead.
 - `crates/maestro` – the one program: the egui window, with `--engine` the engine, with `--ndi` the NDI
   process (`ndi/`: `out.rs` the NDI runtime, a copy from Lantern; `render.rs` egui on the GPU without a window). `app_edit.rs`,
   `app_show.rs`: the two modes; `app_sync.rs`: timecode and remote control; `app_screen.rs`: the conductor screen
-  window, its layout editor and the NDI settings; `app_import.rs`: import from Blueprint; `app_start.rs`: start screen, new-show form, banner; `app_setup.rs`: the setup a new show runs through (the same contents as the windows Audio outputs, Screen, Timecode); `platform.rs` is a copy from Lantern; `say.rs`: announcements (German, English, French voices) and the spoken count-in numbers; `app_files.rs`: the announcement files window; `theme.rs` has the suite colours; `open_files*.rs` are copies from Pulse.
+  window, its layout editor and the NDI settings; `app_import.rs`: import from Blueprint; `app_start.rs`: start screen, new-show form, banner; `app_setup.rs`: the setup a new show runs through (the same contents as the windows Audio outputs, Screen, Timecode); `platform.rs` is a copy from Lantern; `say.rs`: announcements (German, English, French voices) and the spoken count-in numbers; `app_files.rs`: the announcement files window; `app_timeline.rs`: the song timeline in EDIT and the setlist lines; `theme.rs` has the suite colours; `open_files*.rs` are copies from Pulse.
 - One program for all processes: launcher and installers handle one program per app.
 - `scripts/setup.sh` and `scripts/ui.sh` are identical copies of the files in the other suite
   apps – change all of them together.

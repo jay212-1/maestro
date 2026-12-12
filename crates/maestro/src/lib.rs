@@ -12,6 +12,7 @@ pub mod app_setup;
 mod app_show;
 pub mod app_start;
 mod app_sync;
+mod app_timeline;
 pub mod ndi;
 mod open_files;
 mod platform;

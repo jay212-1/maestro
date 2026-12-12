@@ -495,12 +495,6 @@ fn item(ui: &mut Ui, name: &str, item: &mut mae_core::show::Item) {
 
 /// In the show settings.
 pub(crate) fn show_screen(ui: &mut Ui, show: &mut Show) {
-    ui.add_space(14.0);
-    ui.label(
-        RichText::new("Conductor screen")
-            .strong()
-            .color(theme::BRAND),
-    );
     ui.label(RichText::new("During songs:").color(theme::MUTED));
     let s = &mut show.screen;
     egui::Grid::new("screen_items")

@@ -4,7 +4,7 @@ use crate::settings::Settings;
 use crate::theme;
 use egui::{Color32, RichText, ViewportCommand};
 use mae_core::ipc::{AudioSettings, Status, ToEngine};
-use mae_core::show::Id;
+use mae_core::show::{Id, Song};
 use mae_core::{file, Show};
 use mae_engine::link::{EngineState, Link};
 use std::path::{Path, PathBuf};
@@ -88,6 +88,10 @@ pub struct App {
     /// The announcement files window is open.
     pub(crate) files: Option<crate::app_files::FilesWindow>,
     pub(crate) jobs: crate::app_files::Jobs,
+    /// The song being edited and its beats, worked out once.
+    pub(crate) edit_time: mae_view::clock::Shown,
+    /// Lengths for the setlist, worked out once per change.
+    pub(crate) lengths: std::collections::HashMap<Id, (Song, f64)>,
     pub(crate) seen_selected: Option<Id>,
     /// The engine does not have the latest edit yet.
     load_at: Option<Instant>,
@@ -136,6 +140,8 @@ impl App {
             spoken: mpsc::channel(),
             files: None,
             jobs: Default::default(),
+            edit_time: Default::default(),
+            lengths: Default::default(),
             seen_selected: None,
             load_at: None,
             undo: Vec::new(),
