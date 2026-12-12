@@ -1,6 +1,7 @@
 //! EDIT: the setlist, the song editor, the click sound and the audio outputs.
 
 use crate::app::App;
+use crate::app_files::voice_choice;
 use crate::say::{self, Voice};
 use crate::theme;
 use egui::{ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 enum Act {
     Import(usize),
     Speak(usize),
+    Files,
 }
 
 pub(crate) fn mmss(secs: f64) -> String {
@@ -200,13 +202,26 @@ impl App {
             self.settings.voice = voice;
             self.settings.save();
         }
+        let count_changed = self
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.show.spoken_count_up_to() != before.spoken_count_up_to());
         self.edited(before);
+        if count_changed {
+            self.complete_count();
+        }
         for a in acts {
             self.announcement(a);
         }
     }
 
     fn announcement(&mut self, act: Act) {
+        if matches!(act, Act::Files) {
+            if self.files.is_none() {
+                self.toggle_files();
+            }
+            return;
+        }
         let (Some(doc), Some(id)) = (&mut self.doc, self.edit) else {
             return;
         };
@@ -218,6 +233,7 @@ impl App {
             return;
         };
         match act {
+            Act::Files => {}
             Act::Import(i) => {
                 if !self.dialogs {
                     return;
@@ -280,6 +296,7 @@ impl App {
                 }
             }
             self.edited(before);
+            self.refresh_files();
         }
     }
 
@@ -450,6 +467,14 @@ fn song_head(ui: &mut Ui, song: &mut Song) {
         ui.add_space(12.0);
         ui.label("Count-in bars");
         ui.add(DragValue::new(&mut song.count_in).range(0..=8).speed(0.05));
+        ui.add_enabled(
+            song.count_in > 0,
+            egui::Checkbox::new(&mut song.spoken_count, "Spoken"),
+        )
+        .on_hover_text(
+            "The computer's voice counts the count-in instead of the click \
+             (see Announcements)",
+        );
         ui.add_space(12.0);
         ui.label("Clicks per beat");
         ui.add(
@@ -685,9 +710,13 @@ fn cue_table(
             });
         }
         ui.add_space(12.0);
-        ui.label(RichText::new("Voice for Speak").color(theme::MUTED));
-        for v in [Voice::German, Voice::English] {
-            ui.selectable_value(voice, v, v.label());
+        voice_choice(ui, voice);
+        if ui
+            .button("Files…")
+            .on_hover_text("All announcement files of this show")
+            .clicked()
+        {
+            acts.push(Act::Files);
         }
     });
 }

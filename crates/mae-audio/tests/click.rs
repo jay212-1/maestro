@@ -226,3 +226,45 @@ fn the_audio_thread_never_touches_the_heap() {
     assert!(weak.iter().all(|w| w.upgrade().is_none()), "all freed here");
     assert!(out.iter().all(|x| x.abs() <= 1.0));
 }
+
+#[test]
+fn a_spoken_count_in_starts_each_word_on_its_beat() {
+    let song = Song {
+        bars: 1,
+        count_in: 1,
+        spoken_count: true,
+        tempo: vec![Tempo {
+            beats: 3,
+            ..Tempo::default()
+        }],
+        ..Song::default()
+    };
+    let time = Timeline::new(&song);
+    let mut asked = Vec::new();
+    let s = Score::new(&song, &time, &Click::default(), 48_000, |f| {
+        asked.push(f.to_string());
+        // Number 3 is missing; the others start after 0.1 s of silence.
+        (!f.ends_with("/3.wav")).then(|| {
+            let mut x = vec![0.0; 4800];
+            x.extend([0.5; 100]);
+            Arc::new(x)
+        })
+    });
+    assert_eq!(
+        asked,
+        [
+            "Announcements/Count-in/1.wav",
+            "Announcements/Count-in/2.wav",
+            "Announcements/Count-in/3.wav"
+        ]
+    );
+    let words: Vec<&Hit> = s.hits.iter().filter(|h| h.sound >= 3).collect();
+    // Beats of the count-in at 120 BPM: 0, 0.5 s, 1 s; the third one clicks.
+    assert_eq!(words.iter().map(|h| h.at).collect::<Vec<_>>(), [0, 24_000]);
+    for h in &words {
+        assert_eq!(s.sounds[h.sound].iter().position(|x| *x > 0.0), Some(96));
+    }
+    assert!(s.hits.iter().any(|h| h.at == 48_000 && h.sound == 1));
+    // The song's own bar clicks as before.
+    assert!(s.hits.iter().any(|h| h.at == 72_000 && h.sound == 0));
+}

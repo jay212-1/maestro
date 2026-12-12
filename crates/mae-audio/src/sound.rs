@@ -34,6 +34,13 @@ pub fn click(sound: ClickSound, pitch: f32, rate: u32) -> Vec<f32> {
         .collect()
 }
 
+/// How long a WAV file plays, from its header.
+pub fn wav_seconds(path: &Path) -> Option<f64> {
+    let r = hound::WavReader::open(path).ok()?;
+    let rate = r.spec().sample_rate;
+    (rate > 0).then(|| f64::from(r.duration()) / f64::from(rate))
+}
+
 /// Read an announcement.
 pub fn read_wav(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
     let mut r = hound::WavReader::open(path).map_err(|e| e.to_string())?;

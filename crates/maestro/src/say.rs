@@ -1,9 +1,12 @@
 //! Announcements: WAV files in "Announcements" next to the show. Copied
 //! there, or spoken by the computer's own voice (offline, while editing).
+//! The spoken numbers of the count-in are in its folder "Count-in".
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub use mae_core::show::{count_in_file, COUNT_IN_DIR};
 
 pub const FOLDER: &str = "Announcements";
 
@@ -13,13 +16,17 @@ pub enum Voice {
     #[default]
     German,
     English,
+    French,
 }
 
 impl Voice {
+    pub const ALL: [Voice; 3] = [Voice::German, Voice::English, Voice::French];
+
     pub fn label(self) -> &'static str {
         match self {
             Voice::German => "German",
             Voice::English => "English",
+            Voice::French => "French",
         }
     }
 
@@ -27,6 +34,7 @@ impl Voice {
         match self {
             Voice::German => "de",
             Voice::English => "en",
+            Voice::French => "fr",
         }
     }
 }
@@ -79,19 +87,114 @@ pub fn import(dir: &Path, file: &Path) -> Result<String, String> {
 /// Let the computer speak `text` into a file next to the show. Takes a while.
 pub fn speak(dir: &Path, text: &str, voice: Voice) -> Result<String, String> {
     let to = place(dir, text).map_err(|e| e.to_string())?;
+    speak_into(&to, text, voice)?;
+    Ok(relative(&to))
+}
+
+/// Speak `text` into `to`, which is replaced only once the new file is whole.
+fn speak_into(to: &Path, text: &str, voice: Voice) -> Result<(), String> {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let part = to.with_file_name(format!(".{name}.part.wav"));
     // The text goes through a file: it never becomes part of a command.
-    let input = to.with_extension("txt");
+    let input = to.with_file_name(format!(".{name}.txt"));
     std::fs::write(&input, text).map_err(|e| e.to_string())?;
-    let made = run(&input, &to, voice);
+    let made = run(&input, &part, voice);
     let _ = std::fs::remove_file(&input);
-    match made {
-        Ok(()) if to.is_file() => Ok(relative(&to)),
+    let made = match made {
+        Ok(()) if part.is_file() => std::fs::rename(&part, to).map_err(|e| e.to_string()),
         Ok(()) => Err("no file was made".into()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&to);
-            Err(e)
+        Err(e) => Err(e),
+    };
+    if made.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    made
+}
+
+/// The path of `file` (as the show names it) if it is in the announcements folder.
+fn inside(dir: &Path, file: &str) -> Option<PathBuf> {
+    let p = Path::new(file);
+    let plain = p
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    (plain && p.starts_with(FOLDER) && p.components().count() > 1).then(|| dir.join(p))
+}
+
+/// Speak `text` again into the announcement `file`, in another voice perhaps.
+pub fn speak_again(dir: &Path, file: &str, text: &str, voice: Voice) -> Result<(), String> {
+    let to = inside(dir, file).ok_or("not an announcement file")?;
+    speak_into(&to, text, voice)
+}
+
+/// Speak the count-in numbers 1 to `up_to`: the missing ones, or `again` all
+/// of them (in a new voice perhaps).
+pub fn speak_count(dir: &Path, up_to: u32, voice: Voice, again: bool) -> Result<(), String> {
+    std::fs::create_dir_all(dir.join(COUNT_IN_DIR)).map_err(|e| e.to_string())?;
+    for n in 1..=up_to {
+        let to = dir.join(count_in_file(n));
+        if again || !to.is_file() {
+            speak_into(&to, &n.to_string(), voice)?;
         }
     }
+    Ok(())
+}
+
+/// The count-in numbers 1 to `up_to` are all there.
+pub fn count_is_complete(dir: &Path, up_to: u32) -> bool {
+    (1..=up_to).all(|n| dir.join(count_in_file(n)).is_file())
+}
+
+/// An announcement file next to the show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    /// As the show names it.
+    pub name: String,
+    pub bytes: u64,
+    pub seconds: Option<f64>,
+}
+
+/// The WAV files of the announcements and the count-in, in order.
+pub fn list(dir: &Path) -> Vec<File> {
+    let mut all = Vec::new();
+    for sub in [FOLDER, COUNT_IN_DIR] {
+        let Ok(entries) = std::fs::read_dir(dir.join(sub)) else {
+            continue;
+        };
+        let mut here: Vec<File> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let wav = Path::new(&name)
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("wav"));
+                (wav && !name.starts_with('.')).then(|| File {
+                    name: format!("{sub}/{name}"),
+                    bytes: e.metadata().map_or(0, |m| m.len()),
+                    seconds: mae_audio::sound::wav_seconds(&e.path()),
+                })
+            })
+            .collect();
+        // Numbers in their order: 2 before 10.
+        here.sort_by_key(|f| {
+            let stem = f.name.rsplit('/').next().unwrap_or_default();
+            let n = stem.trim_end_matches(".wav").parse::<u32>().ok();
+            (n.is_none(), n, f.name.to_lowercase())
+        });
+        all.extend(here);
+    }
+    all
+}
+
+/// Delete an announcement file. Only files in the folder.
+pub fn delete(dir: &Path, file: &str) -> Result<(), String> {
+    let p = inside(dir, file).ok_or("not an announcement file")?;
+    std::fs::remove_file(p).map_err(|e| e.to_string())
+}
+
+/// The announcements folder of the show in `dir`.
+pub fn folder(dir: &Path) -> PathBuf {
+    dir.join(FOLDER)
 }
 
 fn finish(c: &mut Command) -> Result<Vec<u8>, String> {
@@ -113,20 +216,27 @@ fn finish(c: &mut Command) -> Result<Vec<u8>, String> {
 /// The best voice in the list of `say -v ?` for a language.
 #[cfg(any(target_os = "macos", test))]
 fn pick_voice(list: &str, voice: Voice) -> Option<String> {
-    let found: Vec<&str> = list
+    let found: Vec<(&str, &str)> = list
         .lines()
         .filter_map(|l| {
             let l = l.split('#').next()?.trim();
             let (name, locale) = l.rsplit_once(char::is_whitespace)?;
             let lang = locale.split(['_', '-']).next()?;
-            (lang == voice.code()).then_some(name.trim())
+            (lang == voice.code()).then_some((name.trim(), locale))
         })
         .collect();
-    ["Anna", "Samantha", "Daniel"]
+    let home = match voice {
+        Voice::German => "de_DE",
+        Voice::English => "en_US",
+        Voice::French => "fr_FR",
+    };
+    let named = ["Anna", "Samantha", "Daniel", "Thomas"]
         .iter()
-        .find(|n| found.contains(n))
+        .find_map(|n| found.iter().find(|(f, _)| f == n));
+    named
+        .or_else(|| found.iter().find(|(_, l)| *l == home))
         .or(found.first())
-        .map(|n| n.to_string())
+        .map(|(n, _)| n.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -215,13 +325,56 @@ mod tests {
         for (v, text) in [
             (Voice::German, "Refrain; $(x) -v"),
             (Voice::English, "-Chorus"),
+            (Voice::French, "Refrain, tout le monde"),
         ] {
             let f = speak(d.path(), text, v).unwrap();
             let sound = mae_audio::sound::read_wav(&d.path().join(f), 48_000).unwrap();
             assert!(sound.len() > 10_000 && sound.iter().any(|s| s.abs() > 0.1));
         }
         // No text files stay behind.
-        assert_eq!(std::fs::read_dir(d.path().join(FOLDER)).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(d.path().join(FOLDER)).unwrap().count(), 3);
+        speak_count(d.path(), 4, Voice::French, false).unwrap();
+        assert!(count_is_complete(d.path(), 4));
+        let f = "Announcements/-Chorus.wav";
+        speak_again(d.path(), f, "Le refrain", Voice::French).unwrap();
+        assert_eq!(list(d.path()).len(), 7, "no temporary files stay behind");
+    }
+
+    #[test]
+    fn the_folder_lists_counts_in_order_and_deletes_only_its_own_files() {
+        let d = tempfile::tempdir().unwrap();
+        let count = d.path().join(COUNT_IN_DIR);
+        std::fs::create_dir_all(&count).unwrap();
+        for n in [10, 2, 1] {
+            std::fs::write(count.join(format!("{n}.wav")), "x").unwrap();
+        }
+        std::fs::write(d.path().join(FOLDER).join("Intro.WAV"), "x").unwrap();
+        std::fs::write(d.path().join(FOLDER).join(".Intro.wav.part.wav"), "x").unwrap();
+        std::fs::write(d.path().join(FOLDER).join("notes.txt"), "x").unwrap();
+        std::fs::write(d.path().join("Show.maestro"), "x").unwrap();
+        let names: Vec<String> = list(d.path()).into_iter().map(|f| f.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Announcements/Intro.WAV",
+                "Announcements/Count-in/1.wav",
+                "Announcements/Count-in/2.wav",
+                "Announcements/Count-in/10.wav",
+            ]
+        );
+        assert!(count_is_complete(d.path(), 2));
+        assert!(!count_is_complete(d.path(), 3));
+        for bad in [
+            "Show.maestro",
+            "Announcements/../Show.maestro",
+            "/etc/hosts",
+            "Announcements",
+        ] {
+            assert!(delete(d.path(), bad).is_err(), "{bad}");
+        }
+        assert!(d.path().join("Show.maestro").exists());
+        delete(d.path(), "Announcements/Count-in/10.wav").unwrap();
+        assert_eq!(list(d.path()).len(), 3);
     }
 
     #[test]
@@ -231,6 +384,16 @@ mod tests {
                  Anna                de_DE    # Hallo\n";
         assert_eq!(pick_voice(l, Voice::German).unwrap(), "Anna");
         assert_eq!(pick_voice(l, Voice::English).unwrap(), "Albert");
+        let fr = "Amélie              fr_CA    # Bonjour\n\
+                  Thomas              fr_FR    # Bonjour\n";
+        assert_eq!(pick_voice(fr, Voice::French).unwrap(), "Thomas");
+        let fr = "Amélie              fr_CA    # Bonjour\n\
+                  Flo (Französisch (Frankreich)) fr_FR    # Bonjour\n";
+        assert_eq!(
+            pick_voice(fr, Voice::French).unwrap(),
+            "Flo (Französisch (Frankreich))"
+        );
+        assert_eq!(pick_voice(l, Voice::French), None);
         assert_eq!(pick_voice("", Voice::English), None);
     }
 }

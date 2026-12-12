@@ -12,6 +12,13 @@ pub const MAX_BARS: u32 = 4000;
 pub const BPM: std::ops::RangeInclusive<f64> = 20.0..=400.0;
 /// Colours of cues (the words the whole suite uses).
 pub const COLORS: [&str; 6] = ["red", "orange", "yellow", "green", "blue", "purple"];
+/// The spoken numbers of the count-in, relative to the show file.
+pub const COUNT_IN_DIR: &str = "Announcements/Count-in";
+
+/// The spoken number `n` of the count-in, relative to the show file.
+pub fn count_in_file(n: u32) -> String {
+    format!("{COUNT_IN_DIR}/{n}.wav")
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -92,6 +99,8 @@ pub struct Song {
     /// Length; 0: until stopped (at most half an hour).
     pub bars: u32,
     pub count_in: u32,
+    /// The computer's voice counts the count-in instead of the click.
+    pub spoken_count: bool,
     /// Clicks per beat.
     pub subdivision: u32,
     /// Half a second between GO and the first click.
@@ -124,6 +133,7 @@ impl Default for Song {
             notes: String::new(),
             bars: 0,
             count_in: 1,
+            spoken_count: false,
             subdivision: 1,
             lead: true,
             tempo: vec![Tempo::default()],
@@ -362,5 +372,24 @@ pub enum Kind {
 impl Song {
     pub fn is_text(&self) -> bool {
         self.kind == Kind::Text
+    }
+
+    /// Beats in a bar of the count-in.
+    pub fn count_in_beats(&self) -> u32 {
+        crate::tempo::normalized(self)
+            .first()
+            .map_or(4, |t| t.beats)
+    }
+}
+
+impl Show {
+    /// The highest number the spoken count-ins need; 0: none.
+    pub fn spoken_count_up_to(&self) -> u32 {
+        self.songs
+            .iter()
+            .filter(|s| s.spoken_count && s.count_in > 0 && !s.is_text())
+            .map(Song::count_in_beats)
+            .max()
+            .unwrap_or(0)
     }
 }

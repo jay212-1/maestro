@@ -4,6 +4,7 @@
 pub mod app;
 pub mod app_about;
 mod app_edit;
+mod app_files;
 pub mod app_import;
 mod app_phones;
 pub mod app_screen;

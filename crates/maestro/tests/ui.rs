@@ -830,3 +830,76 @@ fn about_names_the_ndi_trademark() {
         .is_some());
     assert!(h.query_by_label("NDI SDK licence").is_some());
 }
+
+/// A mono 16-bit WAV of `secs` seconds of silence.
+fn wav(path: &std::path::Path, secs: u32) {
+    let (rate, n) = (8000u32, 8000 * secs);
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + n * 2).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * 2).to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((n * 2).to_le_bytes());
+    b.resize(b.len() + n as usize * 2, 0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b).unwrap();
+}
+
+#[test]
+fn announcement_files_and_the_spoken_count_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let say = dir.path().join("Announcements");
+    wav(&say.join("Chorus.wav"), 2);
+    wav(&say.join("Old take.wav"), 3);
+    for n in 1..=4 {
+        wav(&say.join(format!("Count-in/{n}.wav")), 1);
+    }
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    // The numbers are there already: nothing is spoken in this test.
+    h.get_by_label("Spoken").click();
+    settle(&mut h);
+    let song = |h: &Harness<'static, App>| {
+        h.state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .show
+            .song(2)
+            .unwrap()
+            .clone()
+    };
+    assert!(song(&h).spoken_count);
+    h.get_by_label("Announcements").click();
+    settle(&mut h);
+    assert!(h.query_by_label("The numbers 1 to 4 are ready.").is_some());
+    assert_eq!(h.query_all_by_label("count-in").count(), 4);
+    assert!(h.query_by_label("unused").is_some());
+    assert!(h.query_by_label("2.0 s").is_some());
+    shot(&mut h, "announcement-files");
+    h.get_by_label("Delete unused files").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Delete 1 unused file(s)?").is_some());
+    h.get_all_by_label("Delete").last().unwrap().click();
+    settle(&mut h);
+    assert!(!say.join("Old take.wav").exists());
+    assert!(say.join("Chorus.wav").exists());
+    assert!(h.query_by_label("unused").is_none());
+    // The song uses the numbers only while it counts aloud.
+    h.get_by_label("Announcements").click();
+    settle(&mut h);
+    h.get_by_label("Spoken").click();
+    settle(&mut h);
+    assert!(!song(&h).spoken_count);
+    h.get_by_label("Announcements").click();
+    settle(&mut h);
+    assert!(h.query_by_label("No song has a spoken count-in.").is_some());
+    assert_eq!(h.query_all_by_label("unused").count(), 4);
+}

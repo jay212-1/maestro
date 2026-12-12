@@ -24,8 +24,8 @@ Wenn sich Ziele widersprechen, gilt: erst der Click, dann Audio-Out, dann Handys
 - Ein Song hat eine Tempo-Map: BPM, Taktarten, Tempowechsel (sprunghaft oder linear) und Vorzähler.
 - Cues sitzen auf Takt und Beat: Text, Farbe, Ansage, Vorlauf für den Conductor Screen.
 - Click-Klänge für Akzent, Beat und Unterteilung, jeweils mit eigener Lautstärke.
-- Ansagen sind WAV-Dateien: eigene Aufnahmen oder beim Bearbeiten offline erzeugtes TTS (Deutsch und
-  Englisch). Vor der Show liegen alle Ansagen im Speicher.
+- Ansagen sind WAV-Dateien: eigene Aufnahmen oder beim Bearbeiten offline erzeugtes TTS (Deutsch,
+  Englisch und Französisch). Vor der Show liegen alle Ansagen im Speicher.
 - Nach GO vergehen 500 ms bis zum ersten Schlag, pro Song abschaltbar.
 
 ### 2.2 Anbindung an Show Master

@@ -85,6 +85,9 @@ pub struct App {
     pub(crate) taps: Vec<(usize, Instant)>,
     pub(crate) speaking: Vec<(Id, String)>,
     pub(crate) spoken: (mpsc::Sender<Spoken>, mpsc::Receiver<Spoken>),
+    /// The announcement files window is open.
+    pub(crate) files: Option<crate::app_files::FilesWindow>,
+    pub(crate) jobs: crate::app_files::Jobs,
     pub(crate) seen_selected: Option<Id>,
     /// The engine does not have the latest edit yet.
     load_at: Option<Instant>,
@@ -131,6 +134,8 @@ impl App {
             taps: Vec::new(),
             speaking: Vec::new(),
             spoken: mpsc::channel(),
+            files: None,
+            jobs: Default::default(),
             seen_selected: None,
             load_at: None,
             undo: Vec::new(),
@@ -212,6 +217,8 @@ impl App {
             dirty: false,
             changed: Instant::now(),
         });
+        self.files = None;
+        self.complete_count();
     }
 
     pub(crate) fn ask_create(&mut self) {
@@ -310,6 +317,11 @@ impl App {
         self.send(load);
     }
 
+    /// The engine reads the show again (and the files it uses).
+    pub(crate) fn reload_engine(&mut self) {
+        self.load_at.get_or_insert_with(Instant::now);
+    }
+
     /// The show was `before` until now.
     pub(crate) fn edited(&mut self, before: Show) {
         let Some(doc) = self.doc.as_mut().filter(|d| d.show != before) else {
@@ -383,6 +395,7 @@ impl App {
             self.clock.observe(self.status.playing.as_ref(), at);
         }
         self.take_spoken();
+        self.take_made();
         let editable = self.mode == Mode::Edit;
         // Not while setting up: Space would start a song.
         if self.doc.is_some() && self.ask.is_none() && self.setup.is_none() {
@@ -537,6 +550,7 @@ impl App {
             self.sync_window(ui.ctx());
             self.screen_settings(ui.ctx());
             self.about_window(ui.ctx());
+            self.files_window(ui.ctx());
         }
         // Also during the setup: a Blueprint file with several setlists asks which.
         self.import_window(ui.ctx());
@@ -585,6 +599,7 @@ impl App {
                             self.check = None;
                             self.sync = None;
                             self.screen_open = false;
+                            self.files = None;
                             self.seen_selected = None;
                         }
                         Mode::Show => {}
@@ -602,6 +617,13 @@ impl App {
                 }
                 if ui.button("Screen").clicked() {
                     self.toggle_screen();
+                }
+                if ui
+                    .button("Announcements")
+                    .on_hover_text("The announcement files and the spoken count-in")
+                    .clicked()
+                {
+                    self.toggle_files();
                 }
                 if ui.button("Timecode").clicked() {
                     self.toggle_sync();

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.0
+
+- French announcements: "Speak" now has German, English and French voices. On a Mac a voice for
+  France is preferred over a Canadian one.
+- Spoken count-in: a song can have its count-in counted by the computer's voice ("1, 2, 3, 4")
+  instead of clicked (song editor, "Spoken" next to "Count-in bars"). The numbers are spoken once,
+  into "Announcements/Count-in" next to the show, when a song first needs them; each word starts on
+  its beat (the voice file's leading silence is cut), on the click's outputs, at the level of the
+  first beat. A missing number clicks as before, and the engine warns about it.
+- Announcement files window (EDIT › Announcements, or "Files…" below the cues): every WAV next to
+  the show with its length, size and the cues that use it; play a file, speak it again (in another
+  voice perhaps), delete one or all unused files (cues that used a file lose it, one undo step),
+  open the folder, and speak the count-in numbers again.
+- A file spoken again replaces the old one only once it is complete.
+
 ## 0.8.6
 
 - Robustness tests for the shared RTP-MIDI and timecode readers: 300,000 random, cut-off and corrupted packets without a crash (the same tests as in Show Master and Lantern).

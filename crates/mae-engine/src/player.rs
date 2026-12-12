@@ -288,6 +288,17 @@ impl Player {
                     used.push(key);
                 }
             }
+            if s.spoken_count && s.count_in > 0 {
+                for n in 1..=s.count_in_beats() {
+                    let file = mae_core::show::count_in_file(n);
+                    let key = key(&dir, &file, rate);
+                    if let Err(e) = load_sound(&mut self.sounds, &key) {
+                        self.warnings
+                            .push(format!("{}, spoken count-in: {file}: {e}", s.title));
+                    }
+                    used.push(key);
+                }
+            }
         }
         self.sounds.retain(|k, _| used.contains(k));
         for (a, b) in mae_core::tc::overlaps(&show) {
