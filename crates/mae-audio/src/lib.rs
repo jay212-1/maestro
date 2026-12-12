@@ -10,6 +10,7 @@ pub mod output;
 pub mod render;
 pub mod score;
 pub mod sound;
+pub mod word;
 
 /// dB to a factor; silent at -60 dB and below.
 pub fn gain(db: f32) -> f32 {

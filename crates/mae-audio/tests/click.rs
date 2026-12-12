@@ -243,10 +243,11 @@ fn a_spoken_count_in_starts_each_word_on_its_beat() {
     let mut asked = Vec::new();
     let s = Score::new(&song, &time, &Click::default(), 48_000, |f| {
         asked.push(f.to_string());
-        // Number 3 is missing; the others start after 0.1 s of silence.
+        // Number 3 is missing; the others: a click, silence, then the word.
         (!f.ends_with("/3.wav")).then(|| {
             let mut x = vec![0.0; 4800];
-            x.extend([0.5; 100]);
+            x[0] = 0.4;
+            x.extend((0..4800).map(|i| 0.5 * (i as f32 * 0.07).sin()));
             Arc::new(x)
         })
     });
@@ -258,11 +259,16 @@ fn a_spoken_count_in_starts_each_word_on_its_beat() {
             "Announcements/Count-in/3.wav"
         ]
     );
+    // Where a word's beat point (half its loudness) lands.
+    let lands = |h: &Hit| {
+        let x = &s.sounds[h.sound];
+        h.at + x.iter().position(|v| v.abs() > 0.35 * 0.5).unwrap() as u64
+    };
     let words: Vec<&Hit> = s.hits.iter().filter(|h| h.sound >= 3).collect();
     // Beats of the count-in at 120 BPM: 0, 0.5 s, 1 s; the third one clicks.
-    assert_eq!(words.iter().map(|h| h.at).collect::<Vec<_>>(), [0, 24_000]);
-    for h in &words {
-        assert_eq!(s.sounds[h.sound].iter().position(|x| *x > 0.0), Some(96));
+    assert_eq!(words.len(), 2);
+    for (h, beat) in words.iter().zip([0u64, 24_000]) {
+        assert!(lands(h).abs_diff(beat) < 300, "{} {beat}", lands(h));
     }
     assert!(s.hits.iter().any(|h| h.at == 48_000 && h.sound == 1));
     // The song's own bar clicks as before.

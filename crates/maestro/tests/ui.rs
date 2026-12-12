@@ -911,3 +911,22 @@ fn announcement_files_and_the_spoken_count_in() {
     assert!(h.query_by_label("No song has a spoken count-in.").is_some());
     assert_eq!(h.query_all_by_label("unused").count(), 4);
 }
+
+#[test]
+fn songs_get_numbers_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    let doc = h.state_mut().doc.as_mut().unwrap();
+    doc.show.songs[1].number = "12".into();
+    doc.show.songs[2].number = "E1".into();
+    settle(&mut h);
+    for l in ["1  Opening", "12  Midnight Train", "E1  Finale"] {
+        assert!(h.query_by_label(l).is_some(), "{l}");
+    }
+    assert!(h.query_by_label_contains("is used twice").is_none());
+    shot(&mut h, "song-numbers");
+    h.state_mut().doc.as_mut().unwrap().show.songs[0].number = "12".into();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("No. 12 is used twice").is_some());
+}

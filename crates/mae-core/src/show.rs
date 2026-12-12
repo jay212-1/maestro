@@ -94,6 +94,8 @@ impl ClickSound {
 #[serde(default)]
 pub struct Song {
     pub id: Id,
+    /// Chosen freely, e.g. "12" or "3a"; empty: its place in the setlist.
+    pub number: String,
     pub title: String,
     pub notes: String,
     /// Length; 0: until stopped (at most half an hour).
@@ -129,6 +131,7 @@ impl Default for Song {
     fn default() -> Self {
         Song {
             id: 0,
+            number: String::new(),
             title: String::new(),
             notes: String::new(),
             bars: 0,
@@ -374,6 +377,14 @@ impl Song {
         self.kind == Kind::Text
     }
 
+    /// Its own number, or `index + 1`.
+    pub fn number_at(&self, index: usize) -> String {
+        match self.number.trim() {
+            "" => (index + 1).to_string(),
+            n => n.to_string(),
+        }
+    }
+
     /// Beats in a bar of the count-in.
     pub fn count_in_beats(&self) -> u32 {
         crate::tempo::normalized(self)
@@ -383,6 +394,44 @@ impl Song {
 }
 
 impl Show {
+    /// The number the setlist shows for the entry at `index`.
+    pub fn number(&self, index: usize) -> String {
+        self.songs
+            .get(index)
+            .map_or((index + 1).to_string(), |s| s.number_at(index))
+    }
+
+    /// The entry with this number (letters in any case); a chosen number
+    /// wins over a place in the setlist.
+    pub fn by_number(&self, number: &str) -> Option<&Song> {
+        let n = number.trim();
+        if n.is_empty() {
+            return None;
+        }
+        let chosen = self
+            .songs
+            .iter()
+            .find(|s| s.number.trim().eq_ignore_ascii_case(n));
+        chosen.or_else(|| {
+            let place = n.parse::<usize>().ok()?.checked_sub(1)?;
+            self.songs.get(place).filter(|s| s.number.trim().is_empty())
+        })
+    }
+
+    /// Numbers that more than one entry has.
+    pub fn twice(&self) -> Vec<String> {
+        let all: Vec<String> = (0..self.songs.len())
+            .map(|i| self.number(i).to_lowercase())
+            .collect();
+        let mut v: Vec<String> = (0..self.songs.len())
+            .filter(|i| all.iter().filter(|n| **n == all[*i]).count() > 1)
+            .map(|i| self.number(i))
+            .collect();
+        v.sort_by_key(|n| n.to_lowercase());
+        v.dedup_by_key(|n| n.to_lowercase());
+        v
+    }
+
     /// The highest number the spoken count-ins need; 0: none.
     pub fn spoken_count_up_to(&self) -> u32 {
         self.songs
@@ -391,5 +440,47 @@ impl Show {
             .map(Song::count_in_beats)
             .max()
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn songs_have_chosen_numbers_or_their_place() {
+        let song = |id, number: &str| Song {
+            id,
+            number: number.into(),
+            ..Song::default()
+        };
+        let show = Show {
+            songs: vec![
+                song(1, ""),
+                song(2, "12"),
+                song(3, ""),
+                song(4, "3a"),
+                song(5, ""),
+            ],
+            ..Show::default()
+        };
+        let numbers: Vec<String> = (0..5).map(|i| show.number(i)).collect();
+        assert_eq!(numbers, ["1", "12", "3", "3a", "5"]);
+        let id = |n: &str| show.by_number(n).map(|s| s.id);
+        assert_eq!(id("12"), Some(2));
+        assert_eq!(id(" 3A "), Some(4));
+        assert_eq!(id("3"), Some(3));
+        // Place 2 has a number of its own.
+        assert_eq!(id("2"), None);
+        assert_eq!(id(""), None);
+        assert_eq!(id("99"), None);
+        assert!(show.twice().is_empty());
+        let mut s = show.clone();
+        s.songs[4].number = "12".into();
+        s.songs[0].number = "3".into();
+        assert_eq!(s.twice(), ["12", "3"]);
+        // A chosen number wins over a place.
+        assert_eq!(s.by_number("3").map(|s| s.id), Some(1));
     }
 }

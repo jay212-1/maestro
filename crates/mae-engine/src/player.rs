@@ -220,7 +220,7 @@ impl Player {
             ToEngine::Panic => self.panic(),
             ToEngine::Resume => self.resume_tc(),
             ToEngine::Start { number } => {
-                if let Some(s) = number.checked_sub(1).and_then(|i| self.show.songs.get(i)) {
+                if let Some(s) = self.show.by_number(&number) {
                     self.selected = Some(s.id);
                     self.go();
                 }

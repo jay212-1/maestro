@@ -40,10 +40,13 @@ impl Allow {
 }
 
 /// `/maestro/start 3`, `start?song=3`, ...
-pub fn command(name: &str, number: Option<i64>) -> Option<ToEngine> {
+/// A remote command; `number`: the song's number ("12", "3a").
+pub fn command(name: &str, number: Option<String>) -> Option<ToEngine> {
     Some(match name {
         "start" => ToEngine::Start {
-            number: usize::try_from(number?).ok().filter(|n| *n > 0)?,
+            number: number
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())?,
         },
         "go" => ToEngine::Go,
         "stop" => ToEngine::Stop,
@@ -86,7 +89,7 @@ pub(crate) async fn http(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let number = q.get("song").and_then(|s| s.trim().parse().ok());
+    let number = q.get("song").cloned();
     let Some(m) = command(&name, number) else {
         let text = "Unknown command. Known: start?song=N, go, stop, next, previous, panic, resume";
         return (StatusCode::NOT_FOUND, text).into_response();
@@ -126,8 +129,9 @@ pub(crate) async fn osc(net: Net) {
     }
 }
 
-/// An OSC message: its address and its first number, if any.
-pub fn parse_osc(b: &[u8]) -> Option<(&str, Option<i64>)> {
+/// An OSC message: its address and its first argument (a number or a
+/// string, e.g. "3a"), if any.
+pub fn parse_osc(b: &[u8]) -> Option<(&str, Option<String>)> {
     let string = |at: usize| -> Option<(&str, usize)> {
         let rest = b.get(at..)?;
         let end = rest.iter().position(|c| *c == 0)?;
@@ -143,8 +147,9 @@ pub fn parse_osc(b: &[u8]) -> Option<(&str, Option<i64>)> {
     };
     let four = |at: usize| -> Option<[u8; 4]> { b.get(at..at + 4)?.try_into().ok() };
     let arg = match tags.as_bytes().get(1) {
-        Some(b'i') => Some(i64::from(i32::from_be_bytes(four(at)?))),
-        Some(b'f') => Some(f32::from_be_bytes(four(at)?).round() as i64),
+        Some(b'i') => Some(i32::from_be_bytes(four(at)?).to_string()),
+        Some(b'f') => Some((f32::from_be_bytes(four(at)?).round() as i64).to_string()),
+        Some(b's') => string(at).map(|(s, _)| s.to_string()),
         _ => None,
     };
     Some((addr, arg))
@@ -175,8 +180,15 @@ mod tests {
     fn osc_messages_are_read() {
         assert_eq!(
             parse_osc(&osc("/maestro/start", Some(12))),
-            Some(("/maestro/start", Some(12)))
+            Some(("/maestro/start", Some("12".to_string())))
         );
+        let mut s = [&b"/maestro/start\0\0,s\0\0"[..], b"3a\0\0"].concat();
+        assert_eq!(
+            parse_osc(&s),
+            Some(("/maestro/start", Some("3a".to_string())))
+        );
+        s.truncate(s.len() - 3);
+        assert_eq!(parse_osc(&s), Some(("/maestro/start", None)));
         assert_eq!(
             parse_osc(&osc("/maestro/stop", None)),
             Some(("/maestro/stop", None))
@@ -189,11 +201,15 @@ mod tests {
 
     #[test]
     fn commands_and_who_may_send_them() {
+        let start = |n: &str| command("start", Some(n.into()));
+        assert_eq!(start("3"), Some(ToEngine::Start { number: "3".into() }));
         assert_eq!(
-            command("start", Some(3)),
-            Some(ToEngine::Start { number: 3 })
+            start(" 3a "),
+            Some(ToEngine::Start {
+                number: "3a".into()
+            })
         );
-        assert_eq!(command("start", Some(0)), None);
+        assert_eq!(start(" "), None);
         assert_eq!(command("start", None), None);
         assert_eq!(command("quit", None), None);
         let ip = |s: &str| s.parse::<IpAddr>().unwrap_or(IpAddr::V4(0.into()));

@@ -88,7 +88,8 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (i, s) in doc.show.songs.iter().enumerate() {
                 let on = selected == Some(s.id);
-                let mut t = RichText::new(format!("{}  {}", i + 1, title(Some(s)))).size(16.0);
+                let mut t =
+                    RichText::new(format!("{}  {}", s.number_at(i), title(Some(s)))).size(16.0);
                 if s.is_text() {
                     t = t.italics().color(theme::MUTED);
                 }

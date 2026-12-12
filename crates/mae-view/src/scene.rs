@@ -51,9 +51,13 @@ pub fn scene(song: &Song, time: &Timeline, screen: Screen, secs: f64) -> Scene {
         } else {
             song.title.trim()
         };
+        let title = match song.number.trim() {
+            "" => title.to_string(),
+            n => format!("{n}  {title}"),
+        };
         match last.map(|c| c.number.trim()).filter(|n| !n.is_empty()) {
             Some(n) => format!("{title} · Cue {n}"),
-            None => title.to_string(),
+            None => title,
         }
     });
     let mut streamers = Vec::new();

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+- Spoken count-in in time: each number is placed by where its vowel comes in (where the voice gets
+  half as loud as it gets), not by the first sound in the file. The French voices start some
+  numbers with a little noise and "trois" only after 140 ms of near silence, so the count came
+  unevenly. The consonant before the vowel stays; all numbers are brought to the same level and end
+  before the next beat. Works with the number files already made.
+- Songs can have numbers of their own ("No." next to the title, e.g. 12, 3a, E1). Empty: the place
+  in the setlist, as before. The setlist, SHOW and the conductor screen show it, and remote control
+  starts by it: `start?song=12`, OSC `/maestro/start 12` or `/maestro/start "3a"`. A number used
+  twice is pointed out.
+- `cargo run -p mae-audio --example count_in -- out.wav 120 1.wav 2.wav 3.wav 4.wav` renders a
+  spoken count-in to listen to.
+
 ## 0.10.0
 
 - EDIT shows the song at a glance: a timeline ("What happens") with the count-in, the tempo

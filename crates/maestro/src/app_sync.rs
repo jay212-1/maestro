@@ -215,7 +215,7 @@ impl App {
                 .unwrap_or("http://<this computer>:7480".into());
             ui.label(
                 RichText::new(format!(
-                    "{port}/api/v1/start?song=3   (also go, stop, next, previous, panic, resume)\nOSC on UDP port 7481: /maestro/start 3, /maestro/stop, ..."
+                    "{port}/api/v1/start?song=12   (the song's No.; also go, stop, next, previous, panic, resume)\nOSC on UDP port 7481: /maestro/start 12 (or \"3a\"), /maestro/stop, ..."
                 ))
                 .monospace()
                 .small(),

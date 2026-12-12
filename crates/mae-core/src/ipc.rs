@@ -53,9 +53,10 @@ pub enum ToEngine {
     /// Silence; the timecode is ignored until `Resume`.
     Panic,
     Resume,
-    /// Start the song at this place of the setlist (from 1); remote control.
+    /// Start the song with this number (its own, or its place from 1);
+    /// remote control.
     Start {
-        number: usize,
+        number: String,
     },
     /// Maestro is being quit.
     Quit,

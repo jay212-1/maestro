@@ -79,7 +79,7 @@ fn setlist_row(
 ) -> egui::Response {
     let size = egui::vec2(ui.available_width(), 42.0);
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
-    let label = format!("{}  {}", i + 1, title(s));
+    let label = format!("{}  {}", s.number_at(i), title(s));
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
     let fill = match (on, r.hovered()) {
         (true, _) => ui.visuals().selection.bg_fill,
@@ -195,6 +195,7 @@ impl App {
                 let mut s = songs[i].clone();
                 s.id = before.next_id();
                 s.title.push_str(" copy");
+                s.number.clear();
                 edit = Some(s.id);
                 songs.insert(i + 1, s);
             }
@@ -235,6 +236,13 @@ impl App {
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
         let id = self.edit;
+        let place = doc
+            .show
+            .songs
+            .iter()
+            .position(|s| Some(s.id) == id)
+            .unwrap_or(0);
+        let twice = doc.show.twice();
         let mut acts = Vec::new();
         let busy: Vec<String> = self
             .speaking
@@ -269,7 +277,10 @@ impl App {
                         song.cues.sort_by_key(|c| (c.bar, c.beat));
                     }
                     let time = shown.get(song).clone();
-                    song_head(ui, song, &time);
+                    let shared = twice
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&song.number_at(place)));
+                    song_head(ui, song, &time, place, shared);
                     card(ui, "What happens", |ui| {
                         if let Some(i) = crate::app_timeline::strip(ui, song, &time, now) {
                             focus = Some(i);
@@ -529,14 +540,44 @@ fn show_settings(ui: &mut Ui, show: &mut Show) {
     });
 }
 
-fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline) {
-    let l = ui.label(RichText::new("Title").small().color(theme::MUTED));
-    ui.add(
-        TextEdit::singleline(&mut song.title)
-            .desired_width(f32::INFINITY)
-            .font(egui::TextStyle::Heading),
-    )
-    .labelled_by(l.id);
+/// `place`: where it is in the setlist (from 0); `shared`: another entry
+/// has its number.
+fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline, place: usize, shared: bool) {
+    Grid::new("song_head")
+        .num_columns(2)
+        .spacing([10.0, 2.0])
+        .show(ui, |ui| {
+            let n = ui.label(RichText::new("No.").small().color(theme::MUTED));
+            let t = ui.label(RichText::new("Title").small().color(theme::MUTED));
+            ui.end_row();
+            ui.add(
+                TextEdit::singleline(&mut song.number)
+                    .hint_text((place + 1).to_string())
+                    .desired_width(56.0)
+                    .font(egui::TextStyle::Heading),
+            )
+            .labelled_by(n.id)
+            .on_hover_text(
+                "Any number, e.g. 12 or 3a: shown in the setlist and used by remote control \
+             (start?song=12). Empty: its place in the setlist.",
+            );
+            ui.add(
+                TextEdit::singleline(&mut song.title)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Heading),
+            )
+            .labelled_by(t.id);
+            ui.end_row();
+        });
+    if shared {
+        ui.colored_label(
+            theme::WARN,
+            format!(
+                "No. {} is used twice: remote control can start only one of them.",
+                song.number_at(place)
+            ),
+        );
+    }
     let mut facts = vec![crate::app_timeline::tempo_line(song)];
     facts.push(match song.bars {
         0 => "until stopped".into(),

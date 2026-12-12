@@ -1,6 +1,6 @@
 //! A song, ready to be played: which sound starts at which sample.
 
-use crate::{gain, sound};
+use crate::{gain, sound, word};
 use mae_core::show::{count_in_file, Click, Song};
 use mae_core::tempo::Timeline;
 use std::sync::Arc;
@@ -32,14 +32,6 @@ pub struct Score {
     pub end: u64,
 }
 
-/// The spoken word starts on the beat, not after the file's silence.
-fn from_the_first_sound(x: &[f32], rate: u32) -> Vec<f32> {
-    let first = x.iter().position(|s| s.abs() > 0.02).unwrap_or(0);
-    x.get(first.saturating_sub(rate as usize / 500)..)
-        .unwrap_or_default()
-        .to_vec()
-}
-
 impl Score {
     /// `say` finds the announcement of a cue and the spoken numbers of the
     /// count-in (as files relative to the show).
@@ -58,38 +50,65 @@ impl Score {
                 .collect(),
             ..Score::default()
         };
-        // Beat number -> its spoken word in `sounds`; a missing file clicks.
-        let mut words: Vec<(u32, Option<usize>)> = Vec::new();
+        // Beat number -> its spoken word in `sounds` and the samples before
+        // its beat point; a missing file clicks.
+        let count: Vec<_> = time.beats.iter().filter(|b| b.bar <= 0).collect();
+        let room = count
+            .windows(2)
+            .map(|w| at(w[1].t).saturating_sub(at(w[0].t)))
+            .min()
+            .unwrap_or(u64::from(rate)) as usize;
+        let mut words: Vec<(u32, Option<(usize, usize)>)> = Vec::new();
         if song.spoken_count {
-            for b in time.beats.iter().filter(|b| b.bar <= 0) {
+            for b in &count {
                 if words.iter().all(|(n, _)| *n != b.beat) {
-                    let word = say(&count_in_file(b.beat)).map(|x| {
-                        s.sounds.push(Arc::new(from_the_first_sound(&x, rate)));
-                        s.sounds.len() - 1
-                    });
+                    let word = say(&count_in_file(b.beat))
+                        .and_then(|x| word::shape(&x, rate, room * 9 / 10))
+                        .map(|w| {
+                            s.sounds.push(Arc::new(w.sound));
+                            (s.sounds.len() - 1, w.lead)
+                        });
                     words.push((b.beat, word));
                 }
             }
         }
-        let mut hit = |t: f64, sound: usize, db: f32| {
-            s.hits.push(Hit {
-                at: at(t),
-                sound,
-                bus: Bus::Click,
-                gain: gain(db),
-            });
+        let click_hit = |at: u64, sound: usize, db: f32| Hit {
+            at,
+            sound,
+            bus: Bus::Click,
+            gain: gain(db),
         };
         for b in &time.beats {
             let word = words
                 .iter()
                 .find(|(n, _)| b.bar <= 0 && *n == b.beat)
                 .and_then(|(_, w)| *w);
-            match (word, b.beat) {
-                (Some(w), _) => hit(b.t, w, click.accent_db),
-                (None, 1) => hit(b.t, 0, click.accent_db),
-                (None, _) => hit(b.t, 1, click.beat_db),
-            }
+            let beat = at(b.t);
+            let h = match (word, b.beat) {
+                (Some((w, lead)), _) if beat >= lead as u64 => {
+                    click_hit(beat - lead as u64, w, click.accent_db)
+                }
+                // The very first word: what comes before its beat point is cut.
+                (Some((w, lead)), _) => {
+                    let cut = lead - beat as usize;
+                    let x = s
+                        .sounds
+                        .get(w)
+                        .and_then(|x| x.get(cut..))
+                        .unwrap_or_default();
+                    let mut x = x.to_vec();
+                    for (i, v) in x.iter_mut().take(rate as usize / 300).enumerate() {
+                        *v *= i as f32 / (rate as f32 / 300.0);
+                    }
+                    s.sounds.push(Arc::new(x));
+                    click_hit(0, s.sounds.len() - 1, click.accent_db)
+                }
+                (None, 1) => click_hit(beat, 0, click.accent_db),
+                (None, _) => click_hit(beat, 1, click.beat_db),
+            };
+            s.hits.push(h);
         }
+        let mut hit = |t: f64, sound: usize, db: f32| s.hits.push(click_hit(at(t), sound, db));
         for t in &time.subs {
             hit(*t, 2, click.sub_db);
         }

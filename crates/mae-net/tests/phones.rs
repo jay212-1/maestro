@@ -139,7 +139,7 @@ async fn commands_come_over_http_when_allowed() {
     assert_eq!(
         got,
         [
-            mae_core::ipc::ToEngine::Start { number: 2 },
+            mae_core::ipc::ToEngine::Start { number: "2".into() },
             mae_core::ipc::ToEngine::Stop
         ]
     );
