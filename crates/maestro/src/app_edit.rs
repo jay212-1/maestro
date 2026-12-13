@@ -2,11 +2,12 @@
 
 use crate::app::App;
 use crate::app_files::voice_choice;
+use crate::app_timeline::StripAct;
 use crate::say::{self, Voice};
 use crate::theme;
 use egui::{ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
 use mae_core::ipc::{AudioSettings, ToEngine};
-use mae_core::show::{ClickSound, Cue, Show, Song, Tempo, BPM, COLORS, MAX_BARS};
+use mae_core::show::{ClickSound, Cue, Show, Song, Tempo, TempoMode, BPM, COLORS, MAX_BARS};
 use mae_core::tempo::Timeline;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,17 @@ enum Act {
     Import(usize),
     Speak(usize),
     Files,
+}
+
+/// Move the click against the audio by `d` seconds.
+fn shift_click(song: &mut Song, d: f64) {
+    match song.mode {
+        TempoMode::Grid => song.start_secs = (song.start_secs + d).max(0.0),
+        TempoMode::Free => {
+            let d = d.max(-song.beats.first().copied().unwrap_or(0.0));
+            song.beats.iter_mut().for_each(|b| *b += d);
+        }
+    }
 }
 
 pub(crate) fn mmss(secs: f64) -> String {
@@ -233,6 +245,21 @@ impl App {
     }
 
     pub(crate) fn edit_page(&mut self, ui: &mut Ui) {
+        let id = self.edit;
+        let editing = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.show.songs.iter().find(|s| Some(s.id) == id))
+            .filter(|s| !s.is_text())
+            .cloned();
+        let (waves, states) = match editing {
+            Some(song) => {
+                let audio = self.edit_time.get(&song).audio;
+                (self.stem_waves(&song, audio), self.stem_states(&song))
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        let mut stem_acts = Vec::new();
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
         let id = self.edit;
@@ -282,10 +309,15 @@ impl App {
                         .any(|n| n.eq_ignore_ascii_case(&song.number_at(place)));
                     song_head(ui, song, &time, place, shared);
                     card(ui, "What happens", |ui| {
-                        if let Some(i) = crate::app_timeline::strip(ui, song, &time, now) {
-                            focus = Some(i);
+                        match crate::app_timeline::strip(ui, song, &time, now, &waves) {
+                            StripAct::Cue(i) => focus = Some(i),
+                            StripAct::Shift(d) => shift_click(song, d),
+                            StripAct::Nothing => {}
                         }
                         legend(ui);
+                    });
+                    card(ui, "Audio", |ui| {
+                        crate::app_stems::stems_card(ui, song, &states, &mut stem_acts)
                     });
                     ui.columns(2, |c| {
                         card(&mut c[0], "Click", |ui| click_settings(ui, song, &time));
@@ -319,6 +351,9 @@ impl App {
         }
         for a in acts {
             self.announcement(a);
+        }
+        for a in stem_acts {
+            self.stem_act(a);
         }
     }
 

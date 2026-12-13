@@ -2,6 +2,7 @@
 //! streamers and announcements, on one strip over time. Also the short line
 //! the setlist shows for each song.
 
+use crate::app_stems::{StemWave, PER_SEC};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use mae_core::show::{Song, MAX_BARS};
@@ -83,27 +84,85 @@ fn time_step(px_per_sec: f32) -> f64 {
         .unwrap_or(1200.0)
 }
 
-/// Draw the strip. `now`: where the song is if it is playing. Returns the
-/// cue clicked.
-pub(crate) fn strip(ui: &mut Ui, song: &Song, time: &Timeline, now: Option<f64>) -> Option<usize> {
+/// What was done on the strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StripAct {
+    Nothing,
+    /// The cue clicked.
+    Cue(usize),
+    /// The click dragged against the audio, by seconds.
+    Shift(f64),
+}
+
+/// Draw the strip. `now`: where the song is if it is playing; `waves`: the
+/// song's audio.
+pub(crate) fn strip(
+    ui: &mut Ui,
+    song: &Song,
+    time: &Timeline,
+    now: Option<f64>,
+    waves: &[StemWave],
+) -> StripAct {
     let width = ui.available_width().max(200.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click());
+    let sense = match waves.is_empty() {
+        true => Sense::click(),
+        false => Sense::click_and_drag(),
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), sense);
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(6), theme::BG);
     let inner = rect.shrink2(Vec2::new(10.0, 8.0));
-    let open = song.bars == 0;
+    let audio_end = waves
+        .iter()
+        .map(|w| w.start + w.peaks.len() as f64 / f64::from(PER_SEC))
+        .fold(0.0, f64::max);
+    let open = song.bars == 0 && audio_end <= 0.0;
     let end = match open {
         true => time
             .beats
             .iter()
             .find(|b| b.bar > OPEN_BARS)
             .map_or(time.end, |b| b.t),
-        false => time.end,
+        false if song.bars == 0 => audio_end,
+        false => time.end.max(audio_end),
     }
     .max(0.001);
     let x = |t: f64| inner.left() + (t / end).clamp(0.0, 1.0) as f32 * inner.width();
     let first_bar = |bar: i32| time.beats.iter().find(|b| b.bar == bar).map(|b| b.t);
     let song_start = first_bar(1).unwrap_or(0.0);
+
+    // Under everything: the audio.
+    if !waves.is_empty() {
+        let top = inner.top() + 34.0;
+        let bottom = inner.bottom() - 26.0;
+        let mid = (top + bottom) / 2.0;
+        let half = (bottom - top) / 2.0;
+        let cols = inner.width().max(1.0) as usize;
+        let ink = tint(theme::ACCENT, 0.32);
+        for c in 0..cols {
+            let (t0, t1) = (
+                end * c as f64 / cols as f64,
+                end * (c + 1) as f64 / cols as f64,
+            );
+            let mut peak = 0f32;
+            for w in waves {
+                let a = ((t0 - w.start) * f64::from(PER_SEC)).floor().max(0.0) as usize;
+                let b = (((t1 - w.start) * f64::from(PER_SEC)).ceil().max(0.0) as usize)
+                    .min(w.peaks.len());
+                for (lo, hi) in w.peaks.get(a..b).unwrap_or(&[]) {
+                    peak = peak.max(hi.abs()).max(lo.abs());
+                }
+            }
+            if peak > 0.0 {
+                let h = peak.min(1.0).sqrt() * half;
+                let cx = inner.left() + c as f32 + 0.5;
+                p.line_segment(
+                    [Pos2::new(cx, mid - h), Pos2::new(cx, mid + h)],
+                    Stroke::new(1.0, ink),
+                );
+            }
+        }
+    }
 
     // Lane 1: count-in and tempo sections.
     let lane = Rect::from_min_max(inner.min, Pos2::new(inner.right(), inner.top() + 26.0));
@@ -310,6 +369,13 @@ pub(crate) fn strip(ui: &mut Ui, song: &Song, time: &Timeline, now: Option<f64>)
         true => resp.interact_pointer_pos().and_then(near),
         false => None,
     };
+    let dragged = resp.drag_delta().x;
+    if dragged != 0.0 && resp.dragged() {
+        return StripAct::Shift(f64::from(dragged) * end / f64::from(inner.width().max(1.0)));
+    }
+    if hovered.is_none() && !waves.is_empty() {
+        resp = resp.on_hover_text("Drag to move the click against the audio");
+    }
     if let Some(cue) = hovered.and_then(|i| song.cues.get(i)) {
         resp.on_hover_ui_at_pointer(|ui| {
             ui.label(egui::RichText::new(format!("Bar {} beat {}", cue.bar, cue.beat)).strong());
@@ -329,7 +395,7 @@ pub(crate) fn strip(ui: &mut Ui, song: &Song, time: &Timeline, now: Option<f64>)
             );
         });
     }
-    clicked
+    clicked.map_or(StripAct::Nothing, StripAct::Cue)
 }
 
 #[cfg(test)]

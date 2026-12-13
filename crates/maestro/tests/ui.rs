@@ -840,6 +840,11 @@ fn about_names_the_ndi_trademark() {
 
 /// A mono 16-bit WAV of `secs` seconds of silence.
 fn wav(path: &std::path::Path, secs: u32) {
+    sound(path, secs, false);
+}
+
+/// A WAV of silence, or of a drum-like beat at 120 BPM.
+fn sound(path: &std::path::Path, secs: u32, beat: bool) {
     let (rate, n) = (8000u32, 8000 * secs);
     let mut b = Vec::new();
     b.extend(b"RIFF");
@@ -854,7 +859,16 @@ fn wav(path: &std::path::Path, secs: u32) {
     b.extend(16u16.to_le_bytes());
     b.extend(b"data");
     b.extend((n * 2).to_le_bytes());
-    b.resize(b.len() + n as usize * 2, 0);
+    for i in 0..n {
+        let v = match beat {
+            true => {
+                let t = (i % 4000) as f32 / 8000.0;
+                ((t * 900.0).sin() * (-t * 18.0).exp() * 20_000.0) as i16
+            }
+            false => 0,
+        };
+        b.extend(v.to_le_bytes());
+    }
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, b).unwrap();
 }
@@ -868,7 +882,7 @@ fn announcement_files_and_the_spoken_count_in() {
     for n in 1..=4 {
         wav(&say.join(format!("Count-in/{n}.wav")), 1);
     }
-    let mut h = harness();
+    let mut h = harness_sized(1280.0, 1100.0);
     concert(&mut h, dir.path());
     // The numbers are there already: nothing is spoken in this test.
     h.get_by_label("Spoken").click();
@@ -929,4 +943,51 @@ fn songs_get_numbers_of_their_own() {
     h.state_mut().doc.as_mut().unwrap().show.songs[0].number = "12".into();
     settle(&mut h);
     assert!(h.query_by_label_contains("No. 12 is used twice").is_some());
+}
+
+#[test]
+fn songs_get_their_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    let song = dir.path().join("Audio/Midnight Train.wav");
+    let click = dir.path().join("Audio/MT click.wav");
+    sound(&song, 3, true);
+    wav(&click, 2);
+    std::fs::write(dir.path().join("Audio/broken.wav"), b"nothing").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let far = outside.path().join("Pads.wav");
+    wav(&far, 1);
+    h.state_mut().add_stems(vec![
+        song.clone(),
+        click,
+        far.clone(),
+        dir.path().join("Audio/broken.wav"),
+        dir.path().join("notes.txt"),
+    ]);
+    for _ in 0..100 {
+        settle(&mut h);
+        if h.query_by_label_contains("reading").is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&mut h);
+    let s = h.state().doc.as_ref().unwrap().show.songs[1].clone();
+    let files: Vec<(&str, &str)> = s
+        .stems
+        .iter()
+        .map(|s| (s.file.as_str(), s.role.as_str()))
+        .collect();
+    assert_eq!(files[0], ("Audio/Midnight Train.wav", "Song"));
+    assert_eq!(files[1], ("Audio/MT click.wav", "Click"));
+    assert_eq!(files[2], (far.to_str().unwrap(), "Pads"));
+    assert_eq!(files.len(), 3, "the broken file and the text are left out");
+    assert!(h.query_by_label_contains("broken.wav").is_some());
+    assert!(h.query_by_label_contains("Midnight Train.wav  0:03").is_some());
+    shot(&mut h, "audio");
+    // Undone in one step.
+    h.state_mut().undo();
+    settle(&mut h);
+    assert!(h.state().doc.as_ref().unwrap().show.songs[1].stems.is_empty());
 }

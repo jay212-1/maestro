@@ -1,7 +1,7 @@
 //! From a song to points in time. Every time is worked out from the start of
 //! its tempo entry, never added up beat by beat, so nothing drifts.
 
-use crate::show::{Song, Tempo, BPM, MAX_BARS};
+use crate::show::{Song, Tempo, TempoMode, BPM, MAX_BARS};
 
 /// A song without a length ends here.
 const OPEN_END: f64 = 1800.0;
@@ -36,6 +36,9 @@ pub struct Timeline {
     /// In order of time. Cues at places the song does not have are left out.
     pub cues: Vec<CueAt>,
     pub end: f64,
+    /// Where second 0 of the song's audio is. Times count from the start of
+    /// the song's file: the first click, or the audio if that starts earlier.
+    pub audio: f64,
 }
 
 /// The tempo entries as they are played: valid values, in order, from bar 1.
@@ -83,6 +86,92 @@ fn seconds(q: f64, all: f64, a: f64, b: f64) -> f64 {
 
 impl Timeline {
     pub fn new(song: &Song) -> Timeline {
+        let mut out = match song.mode {
+            TempoMode::Free if song.beats.len() >= 2 => Timeline::free(song),
+            _ => Timeline::grid(song),
+        };
+        // Bar 1 where it is in the audio; the count-in before it.
+        let bar_one = out
+            .beats
+            .iter()
+            .find(|b| b.bar == 1)
+            .map_or(out.end, |b| b.t);
+        let at = match song.mode {
+            TempoMode::Free if song.beats.len() >= 2 => song.beats[0],
+            _ => song.start_secs,
+        };
+        let shift = (at - bar_one).max(0.0);
+        if shift > 0.0 {
+            out.beats.iter_mut().for_each(|b| b.t += shift);
+            out.subs.iter_mut().for_each(|t| *t += shift);
+            out.end += shift;
+        }
+        out.audio = bar_one + shift - at;
+        out.place_cues(song);
+        out
+    }
+
+    /// Every beat as the band played it; bars and meter from the tempo map.
+    fn free(song: &Song) -> Timeline {
+        let tempo = normalized(song);
+        let sub = song.subdivision.clamp(1, 8);
+        let meter = |bar: i32| {
+            tempo
+                .iter()
+                .rev()
+                .find(|t| t.bar as i32 <= bar)
+                .or(tempo.first())
+                .map_or((4, 4), |t| (t.beats, t.unit))
+        };
+        let bpm = |dt: f64, unit: u32| (60.0 / dt * 4.0 / f64::from(unit)).clamp(*BPM.start(), *BPM.end());
+        let mut out = Timeline::default();
+        let first = song.beats[1] - song.beats[0];
+        let (cb, cu) = meter(1);
+        let count = (song.count_in.min(16) * cb) as usize;
+        // Count-in at the tempo of the first beat.
+        let lead = first * count as f64;
+        for i in 0..count {
+            out.beats.push(Beat {
+                t: first * i as f64,
+                bar: (i / cb as usize) as i32 + 1 - song.count_in.min(16) as i32,
+                beat: (i % cb as usize) as u32 + 1,
+                beats_in_bar: cb,
+                bpm: bpm(first, cu),
+            });
+            for s in 1..sub {
+                out.subs.push(first * (i as f64 + f64::from(s) / f64::from(sub)));
+            }
+        }
+        let (mut bar, mut beat) = (1, 1);
+        let n = song.beats.len();
+        for i in 0..n {
+            let t = lead + song.beats[i] - song.beats[0];
+            let dt = match i + 1 < n {
+                true => song.beats[i + 1] - song.beats[i],
+                false => song.beats[i] - song.beats[i - 1],
+            };
+            let (beats, unit) = meter(bar);
+            out.beats.push(Beat {
+                t,
+                bar,
+                beat,
+                beats_in_bar: beats,
+                bpm: bpm(dt, unit),
+            });
+            for s in 1..sub {
+                out.subs.push(t + dt * f64::from(s) / f64::from(sub));
+            }
+            out.end = t + dt;
+            beat += 1;
+            if beat > beats {
+                (bar, beat) = (bar + 1, 1);
+            }
+        }
+        out
+    }
+
+    /// The tempo map.
+    fn grid(song: &Song) -> Timeline {
         let tempo = normalized(song);
         let sub = song.subdivision.clamp(1, 8);
         let bars = match song.bars {
@@ -136,6 +225,11 @@ impl Timeline {
             }
             out.end = start;
         }
+        out
+    }
+
+    fn place_cues(&mut self, song: &Song) {
+        let out = self;
         for (index, c) in song.cues.iter().enumerate() {
             let key = (i32::try_from(c.bar).unwrap_or(i32::MAX), c.beat);
             let Ok(i) = out.beats.binary_search_by_key(&key, |b| (b.bar, b.beat)) else {
@@ -151,7 +245,6 @@ impl Timeline {
             }
         }
         out.cues.sort_by(|a, b| a.t.total_cmp(&b.t));
-        out
     }
 
     /// The beat sounding at `t`.
@@ -174,7 +267,7 @@ impl Timeline {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::show::Cue;
+    use crate::show::{Cue, TempoMode};
 
     fn song(bars: u32, tempo: &[(u32, f64, u32, u32, bool)]) -> Song {
         Song {
@@ -283,6 +376,61 @@ mod tests {
         assert_eq!(t.beat_at(2.6).map(|b| (b.bar, b.beat)), Some((1, 2)));
         assert_eq!(t.cues_at(3.0).0.map(|c| c.index), Some(1));
         assert_eq!(t.cues_at(3.0).1.map(|c| c.index), Some(0));
+    }
+
+    #[test]
+    fn bar_one_sits_where_it_is_in_the_audio() {
+        // One bar of count-in at 120 (2 s); bar 1 at 5 s of the audio.
+        let mut s = song(2, &[(1, 120.0, 4, 4, false)]);
+        s.count_in = 1;
+        s.start_secs = 5.0;
+        let t = Timeline::new(&s);
+        near(t.audio, 0.0);
+        near(t.beats[0].t, 3.0);
+        near(t.beats[4].t, 5.0);
+        assert_eq!(t.beats[4].bar, 1);
+        // Bar 1 at 0.5 s: the count-in starts before the audio.
+        s.start_secs = 0.5;
+        let t = Timeline::new(&s);
+        near(t.beats[0].t, 0.0);
+        near(t.audio, 1.5);
+        near(t.beats[4].t - t.audio, 0.5);
+        // No audio, as before: the first click at 0.
+        s.start_secs = 0.0;
+        let t = Timeline::new(&s);
+        near(t.beats[0].t, 0.0);
+        near(t.audio, 2.0);
+    }
+
+    #[test]
+    fn free_beats_follow_the_band() {
+        let mut s = song(0, &[(1, 120.0, 3, 4, false)]);
+        s.mode = TempoMode::Free;
+        s.count_in = 1;
+        s.cues = vec![Cue {
+            bar: 2,
+            beat: 2,
+            lead_beats: 1,
+            ..Cue::default()
+        }];
+        s.beats = vec![1.0, 1.5, 2.1, 2.6, 3.0, 3.5, 4.0];
+        let t = Timeline::new(&s);
+        // Three count-in beats of 0.5 s end at 1.0 s of the audio.
+        near(t.audio, 0.5);
+        assert_eq!(t.beats.len(), 3 + 7);
+        near(t.beats[0].t, 0.0);
+        for (b, a) in t.beats[3..].iter().zip(&s.beats) {
+            near(b.t - t.audio, *a);
+        }
+        assert_eq!((t.beats[6].bar, t.beats[6].beat), (2, 1));
+        near(t.beats[3].bpm, 120.0);
+        near(t.end - t.audio, 4.5);
+        assert_eq!(t.cues.len(), 1);
+        near(t.cues[0].t - t.audio, 3.0);
+        near(t.cues[0].say - t.audio, 2.6);
+        // Fewer than two beats: the tempo map.
+        s.beats.truncate(1);
+        assert_eq!(Timeline::new(&s).beats[0].beats_in_bar, 3);
     }
 
     #[test]

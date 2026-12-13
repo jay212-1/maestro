@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0
+
+First step of Maestro 1.0: click tracks are exported instead of played live (plan in
+`docs/PLAN-1.0.md`).
+
+- Songs get their audio: the recording or its stems (WAV, AIFF, FLAC, MP3, M4A/AAC, ALAC), added
+  with "Add audio files ..." or dropped on the window. Each stem has a role (Song, Click, Pads,
+  BV ...), a gain, a start in the song's audio and a mute. The role is guessed from the file name.
+- The timeline draws the audio under bars and cues. Dragging it moves the click against the
+  audio; "Bar 1 at" sets the same to the millisecond.
+- A song's click can follow the tempo map (Grid, as before) or every beat where the band played
+  it (Free; the beats come with tempo detection in 0.14).
+- Announcements may now be any of these audio formats, not only WAV.
+- Show files are schema 2 (older Maestro versions do not open them); schema 1 files open as
+  before.
+
 ## 0.11.0
 
 - Spoken count-in in time: each number is placed by where its vowel comes in (where the voice gets

@@ -90,6 +90,7 @@ pub struct App {
     pub(crate) jobs: crate::app_files::Jobs,
     /// The song being edited and its beats, worked out once.
     pub(crate) edit_time: mae_view::clock::Shown,
+    pub(crate) waves: crate::app_stems::Waves,
     /// Lengths for the setlist, worked out once per change.
     pub(crate) lengths: std::collections::HashMap<Id, (Song, f64)>,
     pub(crate) seen_selected: Option<Id>,
@@ -141,6 +142,7 @@ impl App {
             files: None,
             jobs: Default::default(),
             edit_time: Default::default(),
+            waves: Default::default(),
             lengths: Default::default(),
             seen_selected: None,
             load_at: None,
@@ -445,6 +447,14 @@ impl App {
                 .map(|f| f.path().to_path_buf())
                 .collect::<Vec<_>>()
         }));
+        let audio: Vec<PathBuf> = files
+            .iter()
+            .filter(|p| crate::app_stems::is_audio(p))
+            .cloned()
+            .collect();
+        if !audio.is_empty() && editable && self.mode == Mode::Edit {
+            self.add_stems(audio);
+        }
         let wanted = files
             .into_iter()
             .find(|p| p.extension().is_some_and(|e| e == file::EXTENSION));

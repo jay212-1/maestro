@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub use sm_timecode::{FrameRate, Timecode};
 
 /// Raised when the file changes in a way older versions cannot read.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 pub type Id = u64;
 
@@ -32,6 +32,8 @@ pub struct Show {
     /// What the conductor screen shows during songs.
     pub screen: Screen,
     pub songs: Vec<Song>,
+    /// How click tracks and stems are exported.
+    pub export: crate::export::Export,
 }
 
 impl Default for Show {
@@ -44,6 +46,7 @@ impl Default for Show {
             rate: FrameRate::default(),
             screen: Screen::default(),
             songs: Vec::new(),
+            export: crate::export::Export::default(),
         }
     }
 }
@@ -115,6 +118,64 @@ pub struct Song {
     pub kind: Kind,
     /// For [`Kind::Text`]: what the conductor screen shows.
     pub text: String,
+    /// The song's audio: the recording, or its parts for the playback rig.
+    pub stems: Vec<Stem>,
+    /// The stem the tempo is found in; none: all of them together.
+    pub analyze: Option<Id>,
+    pub mode: TempoMode,
+    /// Where bar 1 is, in seconds of the audio.
+    pub start_secs: f64,
+    /// [`TempoMode::Free`]: every beat from bar 1 on, in seconds of the audio.
+    pub beats: Vec<f64>,
+}
+
+/// How the click follows the song.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TempoMode {
+    /// The tempo map: steady tempos and glides (a song recorded to a click).
+    #[default]
+    Grid,
+    /// Each beat where the band played it.
+    Free,
+}
+
+impl TempoMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            TempoMode::Grid => "Grid",
+            TempoMode::Free => "Free",
+        }
+    }
+}
+
+/// An audio file of a song.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Stem {
+    /// Unique in its song.
+    pub id: Id,
+    /// Relative to the show file, or absolute.
+    pub file: String,
+    /// What it is ("Pads", "BV", "Click" ...); export channels pick roles.
+    pub role: String,
+    pub gain_db: f32,
+    /// It starts this much after the start of the song's audio.
+    pub offset_secs: f64,
+    pub mute: bool,
+}
+
+impl Default for Stem {
+    fn default() -> Self {
+        Stem {
+            id: 0,
+            file: String::new(),
+            role: String::new(),
+            gain_db: 0.0,
+            offset_secs: 0.0,
+            mute: false,
+        }
+    }
 }
 
 /// What happens when the timecode stays away during the song.
@@ -145,6 +206,11 @@ impl Default for Song {
             on_loss: OnLoss::Stop,
             kind: Kind::Song,
             text: String::new(),
+            stems: Vec::new(),
+            analyze: None,
+            mode: TempoMode::Grid,
+            start_secs: 0.0,
+            beats: Vec::new(),
         }
     }
 }
@@ -247,6 +313,9 @@ impl Show {
                 self.songs[i].id = id;
                 seen.insert(id);
             }
+        }
+        for song in &mut self.songs {
+            song.repair_audio();
         }
     }
 }
@@ -373,6 +442,39 @@ pub enum Kind {
 }
 
 impl Song {
+    /// Stems with ids of their own, times that can be played.
+    pub fn repair_audio(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let mut next = self.next_stem_id().min(u64::MAX / 2);
+        for st in &mut self.stems {
+            if st.id == 0 || st.id > u64::MAX / 2 || !seen.insert(st.id) {
+                next += 1;
+                st.id = next;
+                seen.insert(next);
+            }
+            if !st.offset_secs.is_finite() || st.offset_secs < 0.0 {
+                st.offset_secs = 0.0;
+            }
+            if !st.gain_db.is_finite() {
+                st.gain_db = 0.0;
+            }
+        }
+        if self.analyze.is_some_and(|a| !self.stems.iter().any(|s| s.id == a)) {
+            self.analyze = None;
+        }
+        if !self.start_secs.is_finite() || self.start_secs < 0.0 {
+            self.start_secs = 0.0;
+        }
+        self.beats.retain(|b| b.is_finite() && *b >= 0.0);
+        self.beats.sort_by(f64::total_cmp);
+        self.beats.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+    }
+
+    /// An id for a new stem.
+    pub fn next_stem_id(&self) -> Id {
+        self.stems.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1)
+    }
+
     pub fn is_text(&self) -> bool {
         self.kind == Kind::Text
     }

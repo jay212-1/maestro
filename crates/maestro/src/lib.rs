@@ -11,6 +11,7 @@ pub mod app_screen;
 pub mod app_setup;
 mod app_show;
 pub mod app_start;
+mod app_stems;
 mod app_sync;
 mod app_timeline;
 pub mod ndi;

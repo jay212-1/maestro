@@ -3,6 +3,7 @@
 
 pub mod blueprint;
 pub mod chase;
+pub mod export;
 pub mod file;
 pub mod ipc;
 pub mod paths;
