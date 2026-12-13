@@ -11,7 +11,10 @@ pub enum Content {
     Cues,
     ClickCues,
     /// The stems with this role (empty: all of them), one side or both.
-    Stems { role: String, side: Side },
+    Stems {
+        role: String,
+        side: Side,
+    },
     Silence,
 }
 
@@ -154,7 +157,10 @@ impl Export {
             return Some("Add a channel first".into());
         }
         if self.format == Format::Mp3 && self.file_channels() > 2 {
-            return Some("MP3 holds one or two channels: split the channels into files, or export WAV".into());
+            return Some(
+                "MP3 holds one or two channels: split the channels into files, or export WAV"
+                    .into(),
+            );
         }
         None
     }
@@ -263,7 +269,10 @@ mod tests {
         let back: Export = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back, e);
         assert_eq!(e.channels[2].content.label(), "Pads L");
-        assert_eq!(Preset::WithSong.channels()[0].content.label(), "All audio L");
+        assert_eq!(
+            Preset::WithSong.channels()[0].content.label(),
+            "All audio L"
+        );
     }
 
     #[test]

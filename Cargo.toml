@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.89"
@@ -21,6 +21,7 @@ sm-rtpmidi = { path = "crates/sm-rtpmidi" }
 sm-mdns = { path = "crates/sm-mdns" }
 mae-net = { path = "crates/mae-net" }
 mae-audio = { path = "crates/mae-audio" }
+mae-tempo = { path = "crates/mae-tempo" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -46,3 +47,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# Tempo detection is all arithmetic: optimised even in tests (30 times faster).
+[profile.dev.package.mae-tempo]
+opt-level = 2

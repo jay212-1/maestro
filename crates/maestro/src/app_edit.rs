@@ -19,6 +19,21 @@ enum Act {
 }
 
 /// Move the click against the audio by `d` seconds.
+/// One beat (in Free) dragged, never past its neighbours.
+fn move_beat(song: &mut Song, i: usize, d: f64) {
+    let lo = match i {
+        0 => 0.0,
+        _ => song.beats.get(i - 1).map_or(0.0, |b| b + 0.05),
+    };
+    let hi = song.beats.get(i + 1).map_or(f64::MAX, |b| b - 0.05);
+    if let Some(b) = song.beats.get_mut(i) {
+        *b = (*b + d).clamp(lo, hi.max(lo));
+        if i == 0 {
+            song.start_secs = *b;
+        }
+    }
+}
+
 fn shift_click(song: &mut Song, d: f64) {
     match song.mode {
         TempoMode::Grid => song.start_secs = (song.start_secs + d).max(0.0),
@@ -268,6 +283,11 @@ impl App {
         let cursor = id.and_then(|i| self.cursor.get(&i).copied());
         let mut listen: Option<Option<f64>> = None;
         let mut levels = self.preview_db;
+        let detecting = self
+            .tempo_job
+            .as_ref()
+            .filter(|j| Some(j.song) == id)
+            .map(|j| j.progress());
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
         let id = self.edit;
@@ -344,10 +364,26 @@ impl App {
                             ui.add(Slider::new(&mut levels.0, -40.0..=6.0).suffix(" dB"));
                             ui.label("Audio");
                             ui.add(Slider::new(&mut levels.1, -40.0..=6.0).suffix(" dB"));
+                            ui.add_space(10.0);
+                            let at = cursor.map(|c| c - time.audio);
+                            if ui
+                                .add_enabled(
+                                    at.is_some() && !song.stems.is_empty(),
+                                    egui::Button::new("Bar 1 here"),
+                                )
+                                .on_hover_text("Bar 1 on the beat nearest the marker")
+                                .on_disabled_hover_text("Click the timeline where bar 1 is")
+                                .clicked()
+                            {
+                                if let Some(at) = at {
+                                    crate::app_tempo::bar_one_here(song, at);
+                                }
+                            }
                         });
                         match crate::app_timeline::strip(ui, song, &time, now, cursor, &waves) {
                             StripAct::Cue(i) => focus = Some(i),
                             StripAct::Shift(d) => shift_click(song, d),
+                            StripAct::Beat(i, d) => move_beat(song, i, d),
                             StripAct::Seek(t) => {
                                 listen = match listening.is_some() {
                                     true => Some(Some(t)),
@@ -360,7 +396,7 @@ impl App {
                         legend(ui);
                     });
                     card(ui, "Audio", |ui| {
-                        crate::app_stems::stems_card(ui, song, &states, &mut stem_acts)
+                        crate::app_stems::stems_card(ui, song, &states, detecting, &mut stem_acts)
                     });
                     ui.columns(2, |c| {
                         card(&mut c[0], "Click", |ui| click_settings(ui, song, &time));

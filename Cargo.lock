@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "mae-audio"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cpal",
  "hound",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "mae-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "dirs",
  "serde",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "mae-engine"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cpal",
  "getrandom 0.3.4",
@@ -2240,7 +2240,7 @@ dependencies = [
 
 [[package]]
 name = "mae-net"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2256,8 +2256,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mae-tempo"
+version = "0.14.0"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "mae-view"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "egui",
  "mae-core",
@@ -2265,7 +2272,7 @@ dependencies = [
 
 [[package]]
 name = "maestro"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -2276,6 +2283,7 @@ dependencies = [
  "mae-audio",
  "mae-core",
  "mae-engine",
+ "mae-tempo",
  "mae-view",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2550,6 +2558,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -3297,6 +3314,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "primal-check"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+dependencies = [
+ "num-integer",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3562,6 +3588,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustfft"
+version = "6.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "primal-check",
+ "strength_reduce",
+ "transpose",
+]
+
+[[package]]
 name = "rustix"
 version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3820,7 +3860,7 @@ dependencies = [
 
 [[package]]
 name = "sm-mdns"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "gethostname",
  "mdns-sd",
@@ -3831,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "sm-rtpmidi"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -3839,7 +3879,7 @@ dependencies = [
 
 [[package]]
 name = "sm-timecode"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3935,6 +3975,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strength_reduce"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "symphonia"
@@ -4378,6 +4424,16 @@ dependencies = [
  "thread_local",
  "tracing",
  "tracing-core",
+]
+
+[[package]]
+name = "transpose"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+dependencies = [
+ "num-integer",
+ "strength_reduce",
 ]
 
 [[package]]

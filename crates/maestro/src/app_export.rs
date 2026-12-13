@@ -118,7 +118,12 @@ impl App {
 
     pub(crate) fn export_window(&mut self, ctx: &egui::Context) {
         self.poll_export();
-        let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()).map(Path::to_path_buf) else {
+        let Some(dir) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.parent())
+            .map(Path::to_path_buf)
+        else {
             return;
         };
         let (Some(w), Some(doc)) = (&mut self.export, &mut self.doc) else {
@@ -167,7 +172,10 @@ impl App {
                                     .suffix(" dB"),
                             );
                             ui.horizontal(|ui| {
-                                if ui.add_enabled(i > 0, egui::Button::new("Up").small()).clicked() {
+                                if ui
+                                    .add_enabled(i > 0, egui::Button::new("Up").small())
+                                    .clicked()
+                                {
                                     up = Some(i);
                                 }
                                 if ui
@@ -248,7 +256,10 @@ impl App {
                                 .suffix(" s"),
                         );
                         ui.add_space(12.0);
-                        ui.checkbox(&mut e.set_tc, "Set the songs' timecode starts; file starts at");
+                        ui.checkbox(
+                            &mut e.set_tc,
+                            "Set the songs' timecode starts; file starts at",
+                        );
                         let r = ui.add(
                             TextEdit::singleline(&mut w.start_text)
                                 .desired_width(110.0)
@@ -304,7 +315,10 @@ impl App {
                 ui.add_space(6.0);
                 match job {
                     Some(j) => {
-                        let (d, a) = (j.done.load(Ordering::Relaxed), j.all.load(Ordering::Relaxed));
+                        let (d, a) = (
+                            j.done.load(Ordering::Relaxed),
+                            j.all.load(Ordering::Relaxed),
+                        );
                         let f = if a > 0 { d as f32 / a as f32 } else { 0.0 };
                         ui.add(ProgressBar::new(f).show_percentage());
                         if ui.button("Stop").clicked() {
@@ -322,7 +336,8 @@ impl App {
                             ui.colored_label(theme::WARN, p);
                         }
                         let ok = problem.is_none() && !none;
-                        let b = egui::Button::new(RichText::new("Export files").strong()).fill(theme::BRAND);
+                        let b = egui::Button::new(RichText::new("Export files").strong())
+                            .fill(theme::BRAND);
                         if ui.add_enabled(ok, b).clicked() {
                             todo = Some(Do::Run);
                         }
@@ -371,7 +386,11 @@ impl App {
             return;
         };
         let show = doc.show.clone();
-        let left_out = self.export.as_ref().map(|w| w.left_out.clone()).unwrap_or_default();
+        let left_out = self
+            .export
+            .as_ref()
+            .map(|w| w.left_out.clone())
+            .unwrap_or_default();
         let pick: Vec<Id> = show
             .songs
             .iter()
@@ -395,7 +414,8 @@ impl App {
         let started = std::thread::Builder::new()
             .name("export".into())
             .spawn(move || {
-                let (planned, mut problems) = mae_audio::export::plan(&show, &dir, &pick, show.rate);
+                let (planned, mut problems) =
+                    mae_audio::export::plan(&show, &dir, &pick, show.rate);
                 let r = mae_audio::export::run(&show.export, planned, &folder, &c, |x, y| {
                     d.store(x, Ordering::Relaxed);
                     a.store(y, Ordering::Relaxed);
@@ -455,11 +475,8 @@ impl App {
                     }
                     self.edited(before);
                 }
-                let mut text = format!(
-                    "Exported {} file(s) to {}",
-                    r.files.len(),
-                    folder.display()
-                );
+                let mut text =
+                    format!("Exported {} file(s) to {}", r.files.len(), folder.display());
                 if r.clipped > 0 {
                     text.push_str(&format!(
                         "; {} samples were too loud and cut off (lower a gain)",
@@ -509,7 +526,10 @@ fn summary(show: &Show, r: &Report, set_tc: Option<(Timecode, FrameRate)>) -> St
     if r.files.len() > r.songs.len() {
         s.push_str("\nAll files:\n");
         for f in &r.files {
-            s.push_str(&format!("  {}\n", f.file_name().unwrap_or_default().to_string_lossy()));
+            s.push_str(&format!(
+                "  {}\n",
+                f.file_name().unwrap_or_default().to_string_lossy()
+            ));
         }
     }
     if !r.problems.is_empty() {

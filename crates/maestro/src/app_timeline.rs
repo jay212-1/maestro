@@ -5,7 +5,7 @@
 use crate::app_stems::{StemWave, PER_SEC};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use mae_core::show::{Song, MAX_BARS};
+use mae_core::show::{Song, TempoMode, MAX_BARS};
 use mae_core::tempo::{normalized, Timeline};
 
 /// A song without a length is drawn this far.
@@ -94,6 +94,8 @@ pub(crate) enum StripAct {
     Shift(f64),
     /// Clicked where no cue is: listen from here.
     Seek(f64),
+    /// A beat of a Free song dragged, by seconds.
+    Beat(usize, f64),
 }
 
 /// Draw the strip. `now`: where the song is if it is playing; `waves`: the
@@ -385,12 +387,40 @@ pub(crate) fn strip(
             return StripAct::Seek(t.clamp(0.0, end));
         }
     }
+    // In Free, a drag that starts on a beat moves that beat.
+    let grab = resp.id.with("beat");
+    if resp.drag_started() {
+        let near = match song.mode {
+            TempoMode::Free => resp.interact_pointer_pos().and_then(|pos| {
+                song.beats
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, (x(time.audio + b) - pos.x).abs()))
+                    .filter(|(_, d)| *d < 4.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i)
+            }),
+            TempoMode::Grid => None,
+        };
+        ui.data_mut(|d| d.insert_temp(grab, near));
+    }
+    let held = ui.data(|d| d.get_temp::<Option<usize>>(grab)).flatten();
     let dragged = resp.drag_delta().x;
     if dragged != 0.0 && resp.dragged() {
-        return StripAct::Shift(f64::from(dragged) * end / f64::from(inner.width().max(1.0)));
+        let secs = f64::from(dragged) * end / f64::from(inner.width().max(1.0));
+        return match held {
+            Some(i) => StripAct::Beat(i, secs),
+            None => StripAct::Shift(secs),
+        };
     }
     if hovered.is_none() && !waves.is_empty() {
-        resp = resp.on_hover_text("Click: listen from here. Drag: move the click against the audio");
+        resp = resp.on_hover_text(match song.mode {
+            TempoMode::Grid => "Click: listen from here. Drag: move the click against the audio",
+            TempoMode::Free => {
+                "Click: listen from here. Drag a beat line: move that beat. \
+                                Drag elsewhere: move all beats"
+            }
+        });
     }
     if let Some(cue) = hovered.and_then(|i| song.cues.get(i)) {
         resp.on_hover_ui_at_pointer(|ui| {

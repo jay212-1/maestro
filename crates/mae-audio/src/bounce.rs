@@ -59,7 +59,9 @@ fn takes(c: &Content) -> Takes {
 /// Does a channel play this stem, and which side of it.
 fn stem_side(c: &Content, role: &str) -> Option<Side> {
     match c {
-        Content::Stems { role: r, side } if r.trim().is_empty() || r.trim().eq_ignore_ascii_case(role.trim()) => {
+        Content::Stems { role: r, side }
+            if r.trim().is_empty() || r.trim().eq_ignore_ascii_case(role.trim()) =>
+        {
             Some(*side)
         }
         _ => None,
@@ -359,7 +361,12 @@ mod tests {
         ];
         for block in [1, 13, 4096] {
             let mut b = Bounce::new(
-                channels(&[Content::Click, Content::Cues, Content::ClickCues, Content::Silence]),
+                channels(&[
+                    Content::Click,
+                    Content::Cues,
+                    Content::ClickCues,
+                    Content::Silence,
+                ]),
                 48_000,
                 parts.clone(),
             );
@@ -375,7 +382,10 @@ mod tests {
             let click: Vec<usize> = (7..17).chain(1002..1007).chain(1500..1510).collect();
             assert_eq!(ones(&x[0], 0.5), click, "cut at the end of its part");
             assert_eq!(ones(&x[1], -0.5), (107..137).collect::<Vec<_>>());
-            assert_eq!(ones(&x[2], 0.5).len() + ones(&x[2], -0.5).len(), 15 + 10 + 30);
+            assert_eq!(
+                ones(&x[2], 0.5).len() + ones(&x[2], -0.5).len(),
+                15 + 10 + 30
+            );
             assert!(x[3].iter().all(|s| *s == 0.0));
         }
     }
@@ -404,7 +414,13 @@ mod tests {
         };
         let part = Part {
             score: score(&[]),
-            stems: vec![stem.clone(), StemIn { path: dir.path().join("gone.wav"), ..stem }],
+            stems: vec![
+                stem.clone(),
+                StemIn {
+                    path: dir.path().join("gone.wav"),
+                    ..stem
+                },
+            ],
             at: 100,
             len: 900,
         };

@@ -459,7 +459,10 @@ impl Song {
                 st.gain_db = 0.0;
             }
         }
-        if self.analyze.is_some_and(|a| !self.stems.iter().any(|s| s.id == a)) {
+        if self
+            .analyze
+            .is_some_and(|a| !self.stems.iter().any(|s| s.id == a))
+        {
             self.analyze = None;
         }
         if !self.start_secs.is_finite() || self.start_secs < 0.0 {
@@ -472,7 +475,12 @@ impl Song {
 
     /// An id for a new stem.
     pub fn next_stem_id(&self) -> Id {
-        self.stems.iter().map(|s| s.id).max().unwrap_or(0).saturating_add(1)
+        self.stems
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
     }
 
     pub fn is_text(&self) -> bool {

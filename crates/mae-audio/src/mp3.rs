@@ -1,6 +1,8 @@
 //! MP3 files (LAME, constant bit rate), mono or stereo.
 
-use mp3lame_encoder::{Bitrate, Builder, Encoder, FlushNoGap, InterleavedPcm, Mode, MonoPcm, Quality};
+use mp3lame_encoder::{
+    Bitrate, Builder, Encoder, FlushNoGap, InterleavedPcm, Mode, MonoPcm, Quality,
+};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -75,13 +77,17 @@ impl Writer {
         self.bytes.clear();
         self.bytes.reserve(frames * 5 / 4 + 7200);
         let made = match self.channels {
-            1 => self.enc.encode_to_vec(MonoPcm(&self.pcm[..]), &mut self.bytes),
+            1 => self
+                .enc
+                .encode_to_vec(MonoPcm(&self.pcm[..]), &mut self.bytes),
             _ => self
                 .enc
                 .encode_to_vec(InterleavedPcm(&self.pcm[..]), &mut self.bytes),
         };
         made.map_err(|e| format!("MP3: {e}"))?;
-        self.file.write_all(&self.bytes).map_err(|e| e.to_string())?;
+        self.file
+            .write_all(&self.bytes)
+            .map_err(|e| e.to_string())?;
         self.pcm.clear();
         Ok(())
     }
@@ -93,7 +99,9 @@ impl Writer {
         self.enc
             .flush_to_vec::<FlushNoGap>(&mut self.bytes)
             .map_err(|e| format!("MP3: {e}"))?;
-        self.file.write_all(&self.bytes).map_err(|e| e.to_string())?;
+        self.file
+            .write_all(&self.bytes)
+            .map_err(|e| e.to_string())?;
         self.file.flush().map_err(|e| e.to_string())
     }
 }

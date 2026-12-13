@@ -428,7 +428,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut show = Show {
             name: "Tour/26".into(),
-            songs: vec![song(1, "Opening", 2), song(2, "Ballad", 1), song(3, "Open", 0)],
+            songs: vec![
+                song(1, "Opening", 2),
+                song(2, "Ballad", 1),
+                song(3, "Open", 0),
+            ],
             ..Show::default()
         };
         show.songs[1].number = "7a".into();
@@ -439,18 +443,31 @@ mod tests {
         assert_eq!(files[0].name, "1 Opening");
         assert_eq!(files[1].name, "7a Ballad");
         let out = dir.path().join("Export");
-        let r = run(&show.export, files, &out, &AtomicBool::new(false), |_, _| {}).unwrap();
+        let r = run(
+            &show.export,
+            files,
+            &out,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(r.files.len(), 2);
         // Count-in bar + 2 bars at 120 = 6 s, plus the last click's ring.
         let (ch, x) = read(&out.join("1 Opening.wav"));
         assert_eq!(ch, 2);
         let frames = x.len() / 2;
-        assert!((6 * 48_000..6 * 48_000 + 4800).contains(&frames), "{frames}");
+        assert!(
+            (6 * 48_000..6 * 48_000 + 4800).contains(&frames),
+            "{frames}"
+        );
         // Every beat starts on its sample, on the click channel only.
         for b in 0..12 {
             let at = b * 24_000;
             assert_eq!(x[2 * at.max(1) - 2], 0, "silence before beat {b}");
-            assert!(x[2 * at + 2].abs() > 0 || x[2 * at + 4].abs() > 0, "beat {b}");
+            assert!(
+                x[2 * at + 2].abs() > 0 || x[2 * at + 4].abs() > 0,
+                "beat {b}"
+            );
         }
         assert!(x.iter().skip(1).step_by(2).all(|s| *s == 0), "no cues");
 
@@ -466,7 +483,14 @@ mod tests {
         let want = ((s[0].secs + 1.01) * 25.0).ceil() as u64;
         assert_eq!(s[1].frames, want);
         assert_eq!(files[0].parts[1].at, want * 48_000 / 25);
-        let r = run(&show.export, files, &out, &AtomicBool::new(false), |_, _| {}).unwrap();
+        let r = run(
+            &show.export,
+            files,
+            &out,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         let names: Vec<String> = r
             .files
             .iter()
@@ -513,11 +537,22 @@ mod tests {
         });
         let (files, problems) = plan(&show, dir.path(), &[1], FrameRate::F25);
         assert!(problems.is_empty(), "{problems:?}");
-        let r = run(&show.export, files, dir.path(), &AtomicBool::new(false), |_, _| {}).unwrap();
+        let r = run(
+            &show.export,
+            files,
+            dir.path(),
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         let (ch, x) = read(&r.files[0]);
         assert_eq!(ch, 9);
         let frames = x.len() / 9;
-        assert_eq!(frames, 48_000 * 21 / 2, "half a second, then ten seconds of pads");
+        assert_eq!(
+            frames,
+            48_000 * 21 / 2,
+            "half a second, then ten seconds of pads"
+        );
         let at = |f: usize, c: usize| x[f * 9 + c];
         assert_eq!(at(23_000, 2), 0);
         let v = 8000 * 256;

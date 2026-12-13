@@ -99,6 +99,8 @@ pub struct App {
     pub(crate) cursor: std::collections::HashMap<Id, f64>,
     /// Levels of the click and of the audio when listening.
     pub(crate) preview_db: (f32, f32),
+    /// Finding a song's tempo.
+    pub(crate) tempo_job: Option<crate::app_tempo::TempoJob>,
     /// Lengths for the setlist, worked out once per change.
     pub(crate) lengths: std::collections::HashMap<Id, (Song, f64)>,
     pub(crate) seen_selected: Option<Id>,
@@ -156,6 +158,7 @@ impl App {
             preview_seen: None,
             cursor: Default::default(),
             preview_db: (-6.0, 0.0),
+            tempo_job: None,
             lengths: Default::default(),
             seen_selected: None,
             load_at: None,
@@ -421,6 +424,7 @@ impl App {
             self.clock.observe(self.status.playing.as_ref(), at);
             self.preview_seen = self.status.preview.map(|p| (p, at));
         }
+        self.poll_tempo();
         self.take_spoken();
         self.take_made();
         let editable = self.mode == Mode::Edit;

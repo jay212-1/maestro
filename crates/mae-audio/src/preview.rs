@@ -49,7 +49,11 @@ pub fn start(
         gain_db: 0.0,
     };
     let mut b = Bounce::new(
-        vec![ch(stems(Side::Left)), ch(stems(Side::Right)), ch(Content::ClickCues)],
+        vec![
+            ch(stems(Side::Left)),
+            ch(stems(Side::Right)),
+            ch(Content::ClickCues),
+        ],
         rate,
         vec![part],
     );

@@ -14,7 +14,9 @@ use std::sync::Arc;
 pub(crate) const PER_SEC: u32 = 100;
 
 /// File endings offered and taken when dropped.
-pub(crate) const AUDIO: [&str; 9] = ["wav", "wave", "aif", "aiff", "flac", "mp3", "m4a", "aac", "caf"];
+pub(crate) const AUDIO: [&str; 9] = [
+    "wav", "wave", "aif", "aiff", "flac", "mp3", "m4a", "aac", "caf",
+];
 
 /// Roles offered (any other can be typed).
 const ROLES: [&str; 9] = [
@@ -143,6 +145,8 @@ pub(crate) struct StemWave {
 pub(crate) enum StemAct {
     Add,
     Remove(Id),
+    Detect,
+    StopDetect,
 }
 
 impl App {
@@ -155,7 +159,9 @@ impl App {
 
     /// Add audio files to the song being edited.
     pub fn add_stems(&mut self, files: Vec<PathBuf>) {
-        let Some(dir) = self.show_folder() else { return };
+        let Some(dir) = self.show_folder() else {
+            return;
+        };
         let id = self.edit;
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
@@ -222,6 +228,8 @@ impl App {
                 }
                 self.edited(before);
             }
+            StemAct::Detect => self.detect_tempo(),
+            StemAct::StopDetect => self.stop_detect(),
         }
     }
 
@@ -258,7 +266,13 @@ impl App {
 }
 
 /// The Audio card.
-pub(crate) fn stems_card(ui: &mut Ui, song: &mut Song, states: &[Wave], acts: &mut Vec<StemAct>) {
+pub(crate) fn stems_card(
+    ui: &mut Ui,
+    song: &mut Song,
+    states: &[Wave],
+    detecting: Option<f32>,
+    acts: &mut Vec<StemAct>,
+) {
     if song.stems.is_empty() {
         ui.label(
             RichText::new(
@@ -275,7 +289,15 @@ pub(crate) fn stems_card(ui: &mut Ui, song: &mut Song, states: &[Wave], acts: &m
             .spacing([12.0, 6.0])
             .striped(true)
             .show(ui, |ui| {
-                for h in ["File", "Role", "Gain", "Starts at", "Mute", "Tempo from", ""] {
+                for h in [
+                    "File",
+                    "Role",
+                    "Gain",
+                    "Starts at",
+                    "Mute",
+                    "Tempo from",
+                    "",
+                ] {
                     ui.label(RichText::new(h).color(theme::MUTED));
                 }
                 ui.end_row();
@@ -290,7 +312,8 @@ pub(crate) fn stems_card(ui: &mut Ui, song: &mut Song, states: &[Wave], acts: &m
                                 .on_hover_text(&s.file);
                         }
                         Wave::Loading => {
-                            ui.label(format!("{name} (reading ...)")).on_hover_text(&s.file);
+                            ui.label(format!("{name} (reading ...)"))
+                                .on_hover_text(&s.file);
                         }
                         Wave::Ready(_) => {
                             let len = state.secs().map(crate::app_edit::mmss).unwrap_or_default();
@@ -355,6 +378,32 @@ pub(crate) fn stems_card(ui: &mut Ui, song: &mut Song, states: &[Wave], acts: &m
     ui.horizontal(|ui| {
         if ui.button("Add audio files ...").clicked() {
             acts.push(StemAct::Add);
+        }
+        ui.add_space(8.0);
+        match detecting {
+            Some(p) => {
+                ui.add(
+                    egui::ProgressBar::new(p)
+                        .desired_width(120.0)
+                        .show_percentage(),
+                );
+                if ui.button("Stop").clicked() {
+                    acts.push(StemAct::StopDetect);
+                }
+            }
+            None => {
+                if ui
+                    .add_enabled(!song.stems.is_empty(), egui::Button::new("Detect tempo"))
+                    .on_hover_text(
+                        "Finds the beats, tempo changes, time signature and bar 1 in the \
+                         audio chosen under Tempo from. A file with the role Click gives an \
+                         exact grid. Undo takes it back.",
+                    )
+                    .clicked()
+                {
+                    acts.push(StemAct::Detect);
+                }
+            }
         }
         ui.add_space(16.0);
         ui.label("Bar 1 at");

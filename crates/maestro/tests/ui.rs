@@ -984,12 +984,50 @@ fn songs_get_their_audio() {
     assert_eq!(files[2], (far.to_str().unwrap(), "Pads"));
     assert_eq!(files.len(), 3, "the broken file and the text are left out");
     assert!(h.query_by_label_contains("broken.wav").is_some());
-    assert!(h.query_by_label_contains("Midnight Train.wav  0:03").is_some());
+    assert!(h
+        .query_by_label_contains("Midnight Train.wav  0:03")
+        .is_some());
     shot(&mut h, "audio");
     // Undone in one step.
     h.state_mut().undo();
     settle(&mut h);
-    assert!(h.state().doc.as_ref().unwrap().show.songs[1].stems.is_empty());
+    assert!(h.state().doc.as_ref().unwrap().show.songs[1]
+        .stems
+        .is_empty());
+}
+
+#[test]
+fn the_tempo_is_found_in_the_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_sized(1280.0, 1000.0);
+    concert(&mut h, dir.path());
+    let song = dir.path().join("Audio/Groove.wav");
+    sound(&song, 20, true);
+    h.state_mut().add_stems(vec![song]);
+    settle(&mut h);
+    h.get_by_label("Detect tempo").click();
+    for _ in 0..500 {
+        settle(&mut h);
+        if !h.state().detecting() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&mut h);
+    let s = h.state().doc.as_ref().unwrap().show.songs[1].clone();
+    assert_eq!(s.tempo.len(), 1, "{:?}", s.tempo);
+    assert!((s.tempo[0].bpm - 120.0).abs() < 0.2, "{:?}", s.tempo);
+    assert!(s.beats.len() >= 38, "{}", s.beats.len());
+    assert!(s.start_secs < 0.01, "{}", s.start_secs);
+    assert_eq!(s.tempo[0].beats, 4, "no accents: 4/4");
+    assert!(h.query_by_label_contains("120.0 BPM").is_some());
+    shot(&mut h, "tempo");
+    // Undo takes it all back.
+    h.state_mut().undo();
+    settle(&mut h);
+    assert!(h.state().doc.as_ref().unwrap().show.songs[1]
+        .beats
+        .is_empty());
 }
 
 fn wait_export(h: &mut Harness<'static, App>) {
@@ -1018,7 +1056,12 @@ fn click_tracks_are_exported() {
     settle(&mut h);
     wait_export(&mut h);
     let out = dir.path().join("Export");
-    for f in ["1 Opening.wav", "2 Midnight Train.wav", "3 Finale.wav", "Export summary.txt"] {
+    for f in [
+        "1 Opening.wav",
+        "2 Midnight Train.wav",
+        "3 Finale.wav",
+        "Export summary.txt",
+    ] {
         assert!(out.join(f).exists(), "{f}");
     }
     assert!(h.query_by_label_contains("Exported 3 file(s)").is_some());

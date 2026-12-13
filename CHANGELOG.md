@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0
+
+- Detect tempo (Audio card): finds the beats, tempo changes, time signature (3/4 or 4/4) and bar 1
+  in the song's audio, in all files together or in the one chosen under "Tempo from". A file with
+  the role Click gives an exact grid from its clicks. It fills the tempo map (steady sections that
+  meet the beats to the end, glides), the song length, bar 1 and the beats for "Click follows:
+  Free". Runs beside the window with progress and Stop; Undo takes it back. An unclear beat is
+  reported.
+- "Bar 1 here": bar 1 on the beat nearest the marker in the timeline.
+- Free songs: drag a beat line in the timeline to move that one beat.
+- New crate mae-tempo: spectral-flux onsets, tempo by autocorrelation over 8 s windows, beats by
+  dynamic programming in two passes, each beat moved onto its attack to the millisecond.
+
 ## 0.13.0
 
 - Export (button in the top bar): click, cues and stems as WAV (44.1/48 kHz, 16/24 bit, any number

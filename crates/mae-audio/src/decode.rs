@@ -356,7 +356,8 @@ impl Resample {
         if !self.ended {
             self.ended = true;
             let pad = self.reach.ceil() as usize + 1;
-            self.buf.extend(std::iter::repeat_n(0.0, pad * self.channels));
+            self.buf
+                .extend(std::iter::repeat_n(0.0, pad * self.channels));
         }
     }
 

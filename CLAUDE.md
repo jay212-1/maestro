@@ -28,6 +28,8 @@ there). No release without Jan's go-ahead.
 - `crates/mae-core` – pure: the show and its file (`file.rs`: JSON, `schema_version`, atomic save),
   tempo map to times (`tempo.rs`), messages between window and engine (`ipc.rs`),
   `MAESTRO_CONFIG_DIR` (`paths.rs`), import from Blueprint's exchange file (`blueprint.rs`).
+- `crates/mae-tempo` – tempo detection (pure: samples in, beats/sections/meter/bar 1 out); the editor side is
+  `maestro/src/app_tempo.rs`.
 - `crates/mae-audio` – the click: `score.rs` (a song as sample positions), `render.rs` (the audio
   thread: no allocation, no locks), `output.rs` (the device, or a silent clock).
 - `crates/mae-view` – the conductor screen: `scene.rs` (what it shows at a moment), `paint.rs` (drawing it

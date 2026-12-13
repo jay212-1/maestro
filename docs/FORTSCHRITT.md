@@ -12,7 +12,7 @@
 | g – Härtung, Release | offen |
 | 1.0-1 – Stems, Modell v2 | fertig (0.12.0, 2026-12-13) |
 | 1.0-2 – Export, Vorhören | fertig (0.13.0, 2026-12-13) |
-| 1.0-3 – Tempo-Erkennung | offen |
+| 1.0-3 – Tempo-Erkennung | fertig (0.14.0, 2026-12-13) |
 | 1.0-4 – Live-Click raus | offen |
 
 ## a – geprüft auf macOS (Intel)

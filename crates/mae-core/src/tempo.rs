@@ -123,7 +123,9 @@ impl Timeline {
                 .or(tempo.first())
                 .map_or((4, 4), |t| (t.beats, t.unit))
         };
-        let bpm = |dt: f64, unit: u32| (60.0 / dt * 4.0 / f64::from(unit)).clamp(*BPM.start(), *BPM.end());
+        let bpm = |dt: f64, unit: u32| {
+            (60.0 / dt * 4.0 / f64::from(unit)).clamp(*BPM.start(), *BPM.end())
+        };
         let mut out = Timeline::default();
         let first = song.beats[1] - song.beats[0];
         let (cb, cu) = meter(1);
@@ -139,7 +141,8 @@ impl Timeline {
                 bpm: bpm(first, cu),
             });
             for s in 1..sub {
-                out.subs.push(first * (i as f64 + f64::from(s) / f64::from(sub)));
+                out.subs
+                    .push(first * (i as f64 + f64::from(s) / f64::from(sub)));
             }
         }
         let (mut bar, mut beat) = (1, 1);

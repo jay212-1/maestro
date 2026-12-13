@@ -23,6 +23,7 @@ dirs = "6"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+mae-tempo.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
