@@ -91,6 +91,14 @@ pub struct App {
     /// The song being edited and its beats, worked out once.
     pub(crate) edit_time: mae_view::clock::Shown,
     pub(crate) waves: crate::app_stems::Waves,
+    pub(crate) export: Option<crate::app_export::ExportWindow>,
+    pub(crate) export_job: Option<crate::app_export::ExportJob>,
+    /// Listening in the editor: where the engine said it was, and when.
+    pub(crate) preview_seen: Option<(mae_core::ipc::PreviewAt, Instant)>,
+    /// Where listening starts, per song.
+    pub(crate) cursor: std::collections::HashMap<Id, f64>,
+    /// Levels of the click and of the audio when listening.
+    pub(crate) preview_db: (f32, f32),
     /// Lengths for the setlist, worked out once per change.
     pub(crate) lengths: std::collections::HashMap<Id, (Song, f64)>,
     pub(crate) seen_selected: Option<Id>,
@@ -143,6 +151,11 @@ impl App {
             jobs: Default::default(),
             edit_time: Default::default(),
             waves: Default::default(),
+            export: None,
+            export_job: None,
+            preview_seen: None,
+            cursor: Default::default(),
+            preview_db: (-6.0, 0.0),
             lengths: Default::default(),
             seen_selected: None,
             load_at: None,
@@ -386,6 +399,11 @@ impl App {
         self.notice = Some((text, color, Instant::now()));
     }
 
+    /// The message at the bottom, while it is shown.
+    pub fn notice_text(&self) -> Option<&str> {
+        self.notice().map(|(t, _)| t)
+    }
+
     pub(crate) fn notice(&self) -> Option<(&str, Color32)> {
         self.notice
             .as_ref()
@@ -401,6 +419,7 @@ impl App {
             let (status, at) = l.status_at();
             self.status = status;
             self.clock.observe(self.status.playing.as_ref(), at);
+            self.preview_seen = self.status.preview.map(|p| (p, at));
         }
         self.take_spoken();
         self.take_made();
@@ -567,6 +586,7 @@ impl App {
             self.screen_settings(ui.ctx());
             self.about_window(ui.ctx());
             self.files_window(ui.ctx());
+            self.export_window(ui.ctx());
         }
         // Also during the setup: a Blueprint file with several setlists asks which.
         self.import_window(ui.ctx());
@@ -610,6 +630,10 @@ impl App {
                     match m {
                         // Never lock a show whose last edits are not on disk.
                         Mode::Show if self.save() => {
+                            if self.preview_seen.is_some() {
+                                self.send(ToEngine::PreviewStop);
+                            }
+                            self.export = None;
                             self.mode = Mode::Show;
                             self.audio = None;
                             self.check = None;
@@ -633,6 +657,13 @@ impl App {
                 }
                 if ui.button("Screen").clicked() {
                     self.toggle_screen();
+                }
+                if ui
+                    .button("Export")
+                    .on_hover_text("Click tracks, cues and stems as audio files")
+                    .clicked()
+                {
+                    self.toggle_export();
                 }
                 if ui
                     .button("Announcements")

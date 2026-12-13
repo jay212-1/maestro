@@ -58,6 +58,15 @@ pub enum ToEngine {
     Start {
         number: String,
     },
+    /// Listen to a song in the editor from `from` seconds (song time):
+    /// its audio, click and cues on outputs 1 and 2.
+    Preview {
+        song: Id,
+        from: f64,
+        click_db: f32,
+        audio_db: f32,
+    },
+    PreviewStop,
     /// Maestro is being quit.
     Quit,
     /// The NDI output's settings (from the window).
@@ -106,6 +115,16 @@ pub struct Status {
     pub tc: TcInfo,
     #[serde(default)]
     pub ndi: NdiInfo,
+    /// The song being listened to in the editor, and where it is.
+    #[serde(default)]
+    pub preview: Option<PreviewAt>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct PreviewAt {
+    pub song: Id,
+    /// Song time of what is heard now.
+    pub secs: f64,
 }
 
 /// The sizes offered for NDI (any other can be typed in).

@@ -493,7 +493,7 @@ fn phones_and_sync_check() {
 #[test]
 fn timecode_start_settings_and_panic() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
+    let mut h = harness_sized(1280.0, 1100.0);
     concert(&mut h, dir.path());
     sent(&mut h);
     let field = h.get_by_label("Timecode start");
@@ -990,4 +990,57 @@ fn songs_get_their_audio() {
     h.state_mut().undo();
     settle(&mut h);
     assert!(h.state().doc.as_ref().unwrap().show.songs[1].stems.is_empty());
+}
+
+fn wait_export(h: &mut Harness<'static, App>) {
+    for _ in 0..500 {
+        settle(h);
+        if !h.state().exporting() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the export did not end");
+}
+
+#[test]
+fn click_tracks_are_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_sized(1280.0, 1000.0);
+    concert(&mut h, dir.path());
+    sound(&dir.path().join("Audio/Train.wav"), 3, true);
+    h.state_mut()
+        .add_stems(vec![dir.path().join("Audio/Train.wav")]);
+    h.state_mut().toggle_export();
+    settle(&mut h);
+    shot(&mut h, "export");
+    h.get_by_label("Export files").click();
+    settle(&mut h);
+    wait_export(&mut h);
+    let out = dir.path().join("Export");
+    for f in ["1 Opening.wav", "2 Midnight Train.wav", "3 Finale.wav", "Export summary.txt"] {
+        assert!(out.join(f).exists(), "{f}");
+    }
+    assert!(h.query_by_label_contains("Exported 3 file(s)").is_some());
+
+    // The setlist in one file sets the songs' timecode starts.
+    h.get_by_label("The whole setlist in one file").click();
+    settle(&mut h);
+    shot(&mut h, "export-setlist");
+    h.get_by_label("Export files").click();
+    settle(&mut h);
+    wait_export(&mut h);
+    assert!(out.join("Tour.wav").exists());
+    let show = &h.state().doc.as_ref().unwrap().show;
+    let rate = show.rate;
+    let starts: Vec<String> = show
+        .songs
+        .iter()
+        .map(|s| s.tc_start.unwrap().format(rate))
+        .collect();
+    assert_eq!(starts[0], "00:00:00:00");
+    // Song 1: count-in + 64 bars (32 of 4/4 at 120, 32 of 6/8 at 132.5) and 5 s between.
+    assert!(starts[1] > starts[0] && starts[2] > starts[1], "{starts:?}");
+    let summary = std::fs::read_to_string(out.join("Export summary.txt")).unwrap();
+    assert!(summary.contains(&format!("TC {}", starts[2])), "{summary}");
 }

@@ -97,6 +97,8 @@ pub struct Player {
     warnings: Vec<String>,
     resume: Option<Resume>,
     saved: Instant,
+    /// A song listened to in the editor: it, where it started, the feed.
+    preview: Option<(Id, f64, mae_audio::preview::Feed)>,
 }
 
 fn now_ms() -> u64 {
@@ -158,6 +160,7 @@ impl Player {
             warnings: Vec::new(),
             resume: found,
             saved: now,
+            preview: None,
         }
     }
 
@@ -217,6 +220,13 @@ impl Player {
                 }
                 self.sync_settings(settings);
             }
+            ToEngine::Preview {
+                song,
+                from,
+                click_db,
+                audio_db,
+            } => self.preview(song, from, click_db, audio_db),
+            ToEngine::PreviewStop => self.end_preview(),
             ToEngine::Panic => self.panic(),
             ToEngine::Resume => self.resume_tc(),
             ToEngine::Start { number } => {
@@ -227,6 +237,64 @@ impl Player {
             }
             _ => {}
         }
+    }
+
+    // ------------------------------------------------------------ preview
+
+    fn preview(&mut self, id: Id, from: f64, click_db: f32, audio_db: f32) {
+        self.end_preview();
+        let Some(song) = self.show.song(id).cloned() else {
+            return;
+        };
+        if self.playing.is_some() {
+            self.stopped_by_hand();
+            self.stop();
+        }
+        let Some(rate) = self.out.as_ref().map(|o| o.rate) else {
+            return;
+        };
+        let mut sounds = mae_audio::export::Sounds::new(&self.dir, rate);
+        let part = match mae_audio::export::part(&self.show, &song, &mut sounds) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!("preview {}: {e}", song.title);
+                return;
+            }
+        };
+        let at = (from.max(0.0) * f64::from(rate)) as u64;
+        match mae_audio::preview::start(part, rate, at, gain(click_db), gain(audio_db)) {
+            Ok((rx, feed)) => {
+                if let Some(out) = &mut self.out {
+                    out.controller.stream(rx);
+                }
+                self.preview = Some((id, from.max(0.0), feed));
+            }
+            Err(e) => tracing::error!("preview: {e}"),
+        }
+    }
+
+    fn end_preview(&mut self) {
+        if let Some((_, _, feed)) = self.preview.take() {
+            feed.stop();
+            if let Some(out) = &mut self.out {
+                out.controller.end_stream();
+            }
+        }
+    }
+
+    /// Where the preview is; it ends when all of it is heard.
+    fn preview_at(&mut self) -> Option<mae_core::ipc::PreviewAt> {
+        let (id, from, feed) = self.preview.as_ref()?;
+        let out = self.out.as_ref()?;
+        let played = out.controller.streamed();
+        if played >= feed.frames {
+            self.end_preview();
+            return None;
+        }
+        Some(mae_core::ipc::PreviewAt {
+            song: *id,
+            secs: from + played as f64 / f64::from(out.rate),
+        })
     }
 
     // --------------------------------------------------------------- show
@@ -531,7 +599,9 @@ impl Player {
         let (tx, rx) = channel();
         let made = std::thread::Builder::new()
             .name("mae-open".into())
-            .spawn(move || tx.send(Output::open(device, channels)));
+            .spawn(move || {
+                let _ = tx.send(Output::open(device, channels));
+            });
         match made {
             Ok(_) => self.opening = Some(rx),
             Err(e) => {
@@ -618,7 +688,8 @@ impl Player {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
+        let preview = self.preview_at();
         let mut phones = Phones::default();
         if let Some(net) = &self.net {
             phones = net.phones();
@@ -678,6 +749,7 @@ impl Player {
             sync: self.sync.clone(),
             tc,
             ndi,
+            preview,
         };
     }
 }

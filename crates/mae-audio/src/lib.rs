@@ -6,7 +6,11 @@
 //! frees, locks or waits (`tests/rt_no_alloc.rs`).
 
 pub mod check;
+pub mod bounce;
 pub mod decode;
+pub mod export;
+pub mod mp3;
+pub mod preview;
 pub mod output;
 pub mod render;
 pub mod score;

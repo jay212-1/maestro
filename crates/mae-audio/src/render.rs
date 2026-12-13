@@ -20,6 +20,9 @@ enum Cmd {
         start: i64,
     },
     Stop,
+    /// Play interleaved stereo from here (a preview) on outputs 1 and 2.
+    Stream(Consumer<f32>),
+    EndStream,
 }
 
 /// Read and written from both sides.
@@ -35,12 +38,15 @@ pub struct Shared {
     /// Per bus: a bit for every output it goes to, and its level.
     outs: [AtomicU64; 2],
     gains: [AtomicU32; 2],
+    /// Frames of the stream played.
+    streamed: AtomicU64,
 }
 
 /// The control side.
 pub struct Controller {
     tx: Producer<Cmd>,
     trash: Consumer<Arc<Score>>,
+    streams: Consumer<Consumer<f32>>,
     shared: Arc<Shared>,
 }
 
@@ -86,9 +92,26 @@ impl Controller {
         }
     }
 
+    /// Play a preview: interleaved stereo frames as they come.
+    pub fn stream(&mut self, c: Consumer<f32>) -> bool {
+        self.clean();
+        self.tx.push(Cmd::Stream(c)).is_ok()
+    }
+
+    pub fn end_stream(&mut self) -> bool {
+        self.clean();
+        self.tx.push(Cmd::EndStream).is_ok()
+    }
+
+    /// Frames of the current stream played.
+    pub fn streamed(&self) -> u64 {
+        self.shared.streamed.load(Relaxed)
+    }
+
     /// Free what the audio thread is done with.
     pub fn clean(&mut self) {
         while self.trash.pop().is_ok() {}
+        while self.streams.pop().is_ok() {}
     }
 }
 
@@ -128,6 +151,9 @@ impl Deck {
 pub struct Renderer {
     rx: Consumer<Cmd>,
     trash: Producer<Arc<Score>>,
+    streams: Producer<Consumer<f32>>,
+    stream: Option<Consumer<f32>>,
+    streamed: u64,
     shared: Arc<Shared>,
     clock: u64,
     fade: f32,
@@ -142,6 +168,7 @@ pub fn pair(rate: u32) -> (Controller, Renderer) {
     let (tx, rx) = RingBuffer::new(64);
     // Room for every score the commands can bring, and the two playing.
     let (trash, back) = RingBuffer::new(256);
+    let (streams, streams_back) = RingBuffer::new(64);
     let shared = Arc::new(Shared {
         clock: AtomicU64::new(0),
         base: Instant::now(),
@@ -150,16 +177,21 @@ pub fn pair(rate: u32) -> (Controller, Renderer) {
         heard: AtomicU64::new(0),
         outs: [AtomicU64::new(0), AtomicU64::new(0)],
         gains: [AtomicU32::new(0), AtomicU32::new(0)],
+        streamed: AtomicU64::new(0),
     });
     (
         Controller {
             tx,
             trash: back,
+            streams: streams_back,
             shared: shared.clone(),
         },
         Renderer {
             rx,
             trash,
+            streams,
+            stream: None,
+            streamed: 0,
             shared,
             clock: 0,
             fade: 1.0 / (FADE_SECS * rate as f32),
@@ -191,6 +223,12 @@ impl Renderer {
         while let Ok(c) = self.rx.pop() {
             let cur = self.current;
             match c {
+                Cmd::Stream(c) => {
+                    self.drop_stream();
+                    self.stream = Some(c);
+                    self.streamed = 0;
+                }
+                Cmd::EndStream => self.drop_stream(),
                 Cmd::Stop => self.fade_out(cur),
                 Cmd::Play { score, start } => {
                     self.fade_out(cur);
@@ -211,8 +249,41 @@ impl Renderer {
             for chunk in out.chunks_mut(CHUNK * channels) {
                 self.chunk(chunk, channels);
             }
+            self.play_stream(out, channels);
         }
         self.shared.clock.store(self.clock, Relaxed);
+        self.shared.streamed.store(self.streamed, Relaxed);
+    }
+
+    /// The preview, on the first two outputs (one: both on it).
+    fn play_stream(&mut self, out: &mut [f32], channels: usize) {
+        let Some(c) = &mut self.stream else { return };
+        for frame in out.chunks_exact_mut(channels) {
+            if c.slots() < 2 {
+                break;
+            }
+            let (Ok(l), Ok(r)) = (c.pop(), c.pop()) else {
+                break;
+            };
+            match frame {
+                [a, b, ..] => {
+                    *a = (*a + l).clamp(-1.0, 1.0);
+                    *b = (*b + r).clamp(-1.0, 1.0);
+                }
+                [a] => *a = (*a + (l + r) * 0.5).clamp(-1.0, 1.0),
+                [] => {}
+            }
+            self.streamed += 1;
+        }
+    }
+
+    /// Hand the stream back to be freed elsewhere.
+    fn drop_stream(&mut self) {
+        if let Some(c) = self.stream.take() {
+            if let Err(rtrb::PushError::Full(c)) = self.streams.push(c) {
+                std::mem::forget(c);
+            }
+        }
     }
 
     fn fade_out(&mut self, deck: usize) {

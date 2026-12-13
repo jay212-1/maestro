@@ -92,6 +92,8 @@ pub(crate) enum StripAct {
     Cue(usize),
     /// The click dragged against the audio, by seconds.
     Shift(f64),
+    /// Clicked where no cue is: listen from here.
+    Seek(f64),
 }
 
 /// Draw the strip. `now`: where the song is if it is playing; `waves`: the
@@ -101,6 +103,7 @@ pub(crate) fn strip(
     song: &Song,
     time: &Timeline,
     now: Option<f64>,
+    cursor: Option<f64>,
     waves: &[StemWave],
 ) -> StripAct {
     let width = ui.available_width().max(200.0);
@@ -344,6 +347,13 @@ pub(crate) fn strip(
         );
     }
 
+    if let Some(c) = cursor.filter(|c| *c >= 0.0 && *c <= end) {
+        let cx = x(c);
+        p.line_segment(
+            [Pos2::new(cx, inner.top()), Pos2::new(cx, inner.bottom())],
+            Stroke::new(1.0, theme::MUTED),
+        );
+    }
     if let Some(n) = now.filter(|n| *n >= 0.0 && *n <= end) {
         let nx = x(n);
         p.line_segment(
@@ -369,12 +379,18 @@ pub(crate) fn strip(
         true => resp.interact_pointer_pos().and_then(near),
         false => None,
     };
+    if clicked.is_none() && resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = f64::from((pos.x - inner.left()) / inner.width().max(1.0)) * end;
+            return StripAct::Seek(t.clamp(0.0, end));
+        }
+    }
     let dragged = resp.drag_delta().x;
     if dragged != 0.0 && resp.dragged() {
         return StripAct::Shift(f64::from(dragged) * end / f64::from(inner.width().max(1.0)));
     }
     if hovered.is_none() && !waves.is_empty() {
-        resp = resp.on_hover_text("Drag to move the click against the audio");
+        resp = resp.on_hover_text("Click: listen from here. Drag: move the click against the audio");
     }
     if let Some(cue) = hovered.and_then(|i| song.cues.get(i)) {
         resp.on_hover_ui_at_pointer(|ui| {

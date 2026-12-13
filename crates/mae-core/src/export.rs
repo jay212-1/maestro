@@ -116,6 +116,9 @@ pub struct Export {
     pub set_tc: bool,
     /// Where the files went last time; empty: "Export" next to the show.
     pub folder: String,
+    /// Where the setlist file starts on the timecode; none: where its first
+    /// song starts now, or 00:00:00:00.
+    pub start_tc: Option<crate::show::Timecode>,
 }
 
 impl Default for Export {
@@ -131,6 +134,7 @@ impl Default for Export {
             gap_secs: 5.0,
             set_tc: true,
             folder: String::new(),
+            start_tc: None,
         }
     }
 }

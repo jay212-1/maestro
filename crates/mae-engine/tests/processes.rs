@@ -670,3 +670,41 @@ fn go_on_a_text_moves_on_without_a_sound() {
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
+
+#[test]
+fn a_song_is_listened_to_from_a_point_and_ends() {
+    let e = engine();
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    send(&mut w, &show());
+    status(&mut r, |s| s.selected == Some(1));
+    // Song 2 lasts a bar (two seconds); from 1.2 s it plays 0.8 s.
+    send(
+        &mut w,
+        &ToEngine::Preview {
+            song: 2,
+            from: 1.2,
+            click_db: 0.0,
+            audio_db: 0.0,
+        },
+    );
+    let s = status(&mut r, |s| s.preview.is_some_and(|p| p.secs > 1.3));
+    assert_eq!(s.preview.unwrap().song, 2);
+    assert!(s.playing.is_none(), "no song is started");
+    status(&mut r, |s| s.preview.is_none());
+    // Stopped by hand.
+    send(
+        &mut w,
+        &ToEngine::Preview {
+            song: 1,
+            from: 0.0,
+            click_db: 0.0,
+            audio_db: 0.0,
+        },
+    );
+    status(&mut r, |s| s.preview.is_some());
+    send(&mut w, &ToEngine::PreviewStop);
+    status(&mut r, |s| s.preview.is_none());
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}

@@ -27,3 +27,12 @@ Maestro's own licence:
 - If you use Maestro to develop products that use NDI, you must comply with the NDI SDK licence,
   keep current and complete NDI compatibility, and pass on the terms of this section in your own
   licence.
+
+LAME
+----
+Maestro writes MP3 files with LAME (https://lame.sourceforge.io), built into Maestro through the
+mp3lame-encoder and mp3lame-sys crates. LAME is licensed under the GNU Lesser General Public License
+version 2 or later (LGPL). Its source code is available from the LAME project and in the
+mp3lame-sys crate (https://crates.io/crates/mp3lame-sys); Maestro's own source code is public, so
+Maestro can be built again with a changed LAME. MPEG audio is decoded with Symphonia (MPL-2.0,
+https://github.com/pdeljanov/Symphonia).

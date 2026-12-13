@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.13.0
+
+- Export (button in the top bar): click, cues and stems as WAV (44.1/48 kHz, 16/24 bit, any number
+  of channels) or MP3 (mono/stereo, 96-320 kbit/s). Each channel carries the click, the cues
+  (announcements), both, the stems of a role (or all audio) left, right or both, or silence.
+  Layouts to start from: stereo click/cues, mono, song L/R + click + cues, 8 channels for the
+  playback rig. Optionally each channel a mono file of its own.
+- A file for each song ("12 Title.wav") or the whole setlist in one file with a gap between songs.
+  Songs in a setlist file start on a whole timecode frame, and the songs' timecode starts can be set
+  from the file (start of the file on the timecode is chosen). An "Export summary.txt" lists files,
+  songs, lengths and timecode starts. Files are written next to their final name and renamed when
+  complete; Stop leaves nothing behind. Samples over full scale are counted and reported.
+- Listen in the editor: the song's audio with click and cues on outputs 1 and 2, from the start or
+  from where the timeline was clicked, with levels for click and audio. Unsaved edits are heard.
+- Fixed: the timecode start field of a song overwrote a start set elsewhere with what it showed.
+
 ## 0.12.0
 
 First step of Maestro 1.0: click tracks are exported instead of played live (plan in

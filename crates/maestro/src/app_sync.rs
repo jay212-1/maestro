@@ -22,6 +22,7 @@ pub const RATES: [FrameRate; 6] = [
 pub struct TcEdit {
     song: u64,
     text: String,
+    typing: bool,
 }
 
 /// The settings window.
@@ -34,9 +35,11 @@ pub struct SyncWindow {
 
 /// The song's place on the timecode.
 pub(crate) fn song_timecode(ui: &mut Ui, song: &mut Song, rate: FrameRate, edit: &mut TcEdit) {
-    if edit.song != song.id {
+    let shown = song.tc_start.map(|t| t.format(rate)).unwrap_or_default();
+    // Not being typed in: it shows the song's start (which an export may set).
+    if edit.song != song.id || (!edit.typing && edit.text != shown) {
         edit.song = song.id;
-        edit.text = song.tc_start.map(|t| t.format(rate)).unwrap_or_default();
+        edit.text = shown;
     }
     ui.horizontal(|ui| {
         let l = ui.label("Timecode start");
@@ -48,14 +51,17 @@ pub(crate) fn song_timecode(ui: &mut Ui, song: &mut Song, rate: FrameRate, edit:
                     .font(egui::TextStyle::Monospace),
             )
             .labelled_by(l.id);
+        edit.typing = r.has_focus();
         let text = edit.text.trim();
         let parsed: Option<Result<Timecode, _>> = (!text.is_empty()).then(|| text.parse());
         match parsed {
+            _ if !r.changed() => {}
             None => song.tc_start = None,
             Some(Ok(t)) => song.tc_start = Some(t),
-            Some(Err(_)) => {
-                ui.colored_label(theme::ERROR, "hh:mm:ss:ff");
-            }
+            Some(Err(_)) => {}
+        }
+        if matches!(parsed, Some(Err(_))) {
+            ui.colored_label(theme::ERROR, "hh:mm:ss:ff");
         }
         if r.lost_focus() {
             edit.text = song.tc_start.map(|t| t.format(rate)).unwrap_or_default();

@@ -260,6 +260,14 @@ impl App {
             None => (Vec::new(), Vec::new()),
         };
         let mut stem_acts = Vec::new();
+        // Listening: where it is now.
+        let listening = self
+            .preview_seen
+            .filter(|(p, _)| Some(p.song) == id)
+            .map(|(p, at)| p.secs + at.elapsed().as_secs_f64());
+        let cursor = id.and_then(|i| self.cursor.get(&i).copied());
+        let mut listen: Option<Option<f64>> = None;
+        let mut levels = self.preview_db;
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
         let id = self.edit;
@@ -286,12 +294,14 @@ impl App {
             .playing
             .as_ref()
             .filter(|p| Some(p.song) == id)
-            .and_then(|_| self.clock.secs(Instant::now()));
+            .and_then(|_| self.clock.secs(Instant::now()))
+            .or(listening);
         if now.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
         }
         // A cue clicked on the timeline: its row gets the focus.
         let mut focus = None;
+        let mut seek = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             match doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
                 Some(song) if song.is_text() => crate::app_screen::text_entry(ui, song),
@@ -309,9 +319,42 @@ impl App {
                         .any(|n| n.eq_ignore_ascii_case(&song.number_at(place)));
                     song_head(ui, song, &time, place, shared);
                     card(ui, "What happens", |ui| {
-                        match crate::app_timeline::strip(ui, song, &time, now, &waves) {
+                        ui.horizontal(|ui| {
+                            match listening.is_some() {
+                                true => {
+                                    if ui.button("Stop").clicked() {
+                                        listen = Some(None);
+                                    }
+                                }
+                                false => {
+                                    if ui
+                                        .button("Listen")
+                                        .on_hover_text(
+                                            "The song's audio with click and cues, \
+                                             on outputs 1 and 2, from the marker",
+                                        )
+                                        .clicked()
+                                    {
+                                        listen = Some(Some(cursor.unwrap_or(0.0)));
+                                    }
+                                }
+                            }
+                            ui.add_space(10.0);
+                            ui.label("Click");
+                            ui.add(Slider::new(&mut levels.0, -40.0..=6.0).suffix(" dB"));
+                            ui.label("Audio");
+                            ui.add(Slider::new(&mut levels.1, -40.0..=6.0).suffix(" dB"));
+                        });
+                        match crate::app_timeline::strip(ui, song, &time, now, cursor, &waves) {
                             StripAct::Cue(i) => focus = Some(i),
                             StripAct::Shift(d) => shift_click(song, d),
+                            StripAct::Seek(t) => {
+                                listen = match listening.is_some() {
+                                    true => Some(Some(t)),
+                                    false => listen,
+                                };
+                                seek = Some(t);
+                            }
                             StripAct::Nothing => {}
                         }
                         legend(ui);
@@ -354,6 +397,27 @@ impl App {
         }
         for a in stem_acts {
             self.stem_act(a);
+        }
+        if let (Some(t), Some(i)) = (seek, id) {
+            self.cursor.insert(i, t);
+        }
+        let changed_levels = levels != self.preview_db;
+        self.preview_db = levels;
+        if changed_levels && listening.is_some() && listen.is_none() {
+            listen = Some(now);
+        }
+        match (listen, id) {
+            (Some(Some(from)), Some(song)) => {
+                // `send` brings the latest edits first: they are heard too.
+                self.send(ToEngine::Preview {
+                    song,
+                    from,
+                    click_db: levels.0,
+                    audio_db: levels.1,
+                });
+            }
+            (Some(None), _) => self.send(ToEngine::PreviewStop),
+            _ => {}
         }
     }
 

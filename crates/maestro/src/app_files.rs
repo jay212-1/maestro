@@ -82,7 +82,7 @@ fn size(bytes: u64) -> String {
 }
 
 /// Open a file or folder as a double-click would. Failures are ignored.
-fn open(path: &Path) {
+pub(crate) fn open(path: &Path) {
     let prog = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
