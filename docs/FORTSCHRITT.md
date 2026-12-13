@@ -9,7 +9,7 @@
 | d – Conductor Screen | gebaut (0.7.0, 2026-12-09), mit echtem zweitem Monitor noch nicht geprüft |
 | e – Handys | entfallen (1.0.0: kein Live-Click mehr) |
 | f – NDI, Blueprint | fertig (0.8.0, 2026-12-09), NDI mit einem echten Mischer/Monitor-Empfänger noch nicht geprüft |
-| g – Härtung, Release | offen |
+| g – Härtung, Release | 1.0.0 veröffentlicht (2026-12-13, Mac); 8-h-Dauertest offen |
 | 1.0-1 – Stems, Modell v2 | fertig (0.12.0, 2026-12-13) |
 | 1.0-2 – Export, Vorhören | fertig (0.13.0, 2026-12-13) |
 | 1.0-3 – Tempo-Erkennung | fertig (0.14.0, 2026-12-13) |
@@ -135,3 +135,27 @@ Offen:
 Offen:
 
 - Nur im Test-Fenster geprüft, nicht im echten Programm mit Engine (Geräteliste, Monitore, MTC-Partner).
+
+## 1.0 – Click-Tracks statt Live-Click, geprüft auf macOS (Intel)
+
+- Tempo-Erkennung an erzeugten Signalen: Click mit Wechsel 120→96 (zwei Abschnitte, ±0,2 BPM, Schläge ±5 ms),
+  Drum-Loop in Rauschen mit Auftakt (128 BPM, Takt 1 auf der ersten Kick), freie Band ±3 % pro Schlag (93 % der
+  Schläge auf ±10 ms), Walzer (3/4), Rampe 100→140. 5 Minuten Audio in 0,5 s (Release).
+- Export: Click-Transienten sampelgenau, Kanalbelegung, Stem-Versatz und -Gain, Setlist auf ganzen Frames mit
+  Timecode-Starts, WAV zurückgelesen, MP3 dekodiert. Vorhören über die echte Engine.
+- Gegen einen echten Show Master (headless, eigenes HOME, RTP-MIDI auf demselben Rechner): eingerastet, 20 Proben
+  über 11 s höchstens 50 ms Unterschied (Show Masters Zustand nur in Frames ablesbar), `tc_stop` stoppt.
+  Song gegen MTC exakt: +0,58 ms.
+- Dauertest (64 min, Release-Build, MTC in Schleife durch drei Songs mit Sprüngen zurück, während DMG-Build und
+  Testsuite liefen): 68 829 Statusmeldungen, nie im falschen Song, der geschätzte Songstart bewegte sich höchstens
+  5,6 ms (Ziel: unter einem halben Bild), Speicher nach 10 min 4120 kB, danach höchstens 4144 kB. Einzelne
+  Statusmeldungen kamen bis 173 ms verspätet; das Fenster rechnet die Zeit selbst weiter und sieht das nicht.
+- NDI-Absturz zweimal während ein Song läuft: Songzeit höchstens 14,6 ms neben der Wanduhr, NDI wieder da.
+
+Offen:
+
+- **8-Stunden-Dauertest** (`SOAK_MINUTES=480 cargo test --release -p mae-engine --test processes soak -- --ignored --nocapture`).
+- Tempo-Erkennung mit echten Aufnahmen; exportierte WAV von Hand in Show Master abgespielt, mit Screens daneben.
+- Windows- und Linux-Pakete von 1.0.0 baut der Linux-PC (`./release.sh` dort).
+- NDI-Lizenzfrage von f weiterhin offen.
+

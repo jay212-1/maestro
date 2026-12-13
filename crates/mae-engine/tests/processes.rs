@@ -667,3 +667,200 @@ fn a_song_is_listened_to_from_a_point_and_ends() {
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
+
+/// Long run: MTC loops through three songs for `SOAK_MINUTES` (default 60);
+/// the engine must be in the timecode's song, the song's start as the window
+/// estimates it must not move by half a frame (8 ms), and memory must stay.
+/// `SOAK_MINUTES=480 cargo test --release -p mae-engine --test processes soak -- --ignored --nocapture`
+#[test]
+#[ignore = "takes an hour"]
+fn soak() {
+    use mae_core::ipc::{SyncSettings, TcSource};
+    use mae_core::show::{Show, Song};
+    let minutes: u64 = std::env::var("SOAK_MINUTES")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(60);
+    let dir = tempfile::tempdir().unwrap();
+    let sync = SyncSettings {
+        source: TcSource::Mtc,
+        rtp_name: "Maestro Soak".into(),
+        rtp_port: 0,
+        ..SyncSettings::default()
+    };
+    std::fs::write(
+        dir.path().join("sync.json"),
+        serde_json::to_vec(&sync).unwrap(),
+    )
+    .unwrap();
+    let e = engine_in(dir);
+    let (mut w, _) = window(e.dir.path());
+    let mut r = BufReader::new(w.try_clone().unwrap());
+    // Three songs of 60 bars at 120 (two minutes), ten seconds apart.
+    let song = |id: u64, tc: &str| Song {
+        id,
+        title: format!("Song {id}"),
+        bars: 60,
+        count_in: 1,
+        tc_start: tc.parse().ok(),
+        ..Song::default()
+    };
+    let show = Show {
+        songs: vec![
+            song(1, "01:00:00:00"),
+            song(2, "01:02:10:00"),
+            song(3, "01:04:20:00"),
+        ],
+        ..Show::default()
+    };
+    send(
+        &mut w,
+        &ToEngine::Load {
+            show: Box::new(show),
+            dir: PathBuf::from("/nowhere"),
+        },
+    );
+    let s = status(&mut r, |s| s.tc.input.contains("port"));
+    let Some(port) =
+        s.tc.input
+            .split("port ")
+            .nth(1)
+            .and_then(|p| p.split(')').next())
+    else {
+        return;
+    };
+    let mut c = sm_rtpmidi::SessionConfig::new("Soak");
+    c.port = 0;
+    let sender = sm_rtpmidi::Session::start(c).unwrap();
+    sender
+        .connect(format!("127.0.0.1:{port}").parse().unwrap())
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while sender
+        .peers()
+        .iter()
+        .all(|p| p.state != sm_rtpmidi::PeerState::Connected)
+    {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no connection");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let rss = || -> u64 {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(minutes * 60);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let hour = 3600 * 25;
+    std::thread::scope(|scope| {
+        // Six and a half minutes from 00:59:59:00, again and again.
+        scope.spawn(|| {
+            while std::time::Instant::now() < end {
+                mtc(&sender, hour - 25, 25 * 390);
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let (mut statuses, mut wrong, mut stumbles) = (0u64, 0u64, 0u64);
+        let mut worst = 0f64;
+        let mut last: Option<(u64, Vec<std::time::Instant>, std::time::Instant)> = None;
+        // The longest time between two statuses.
+        let (mut late, mut previous) = (0f64, None::<std::time::Instant>);
+        let mut memory = Vec::new();
+        let mut next_minute = std::time::Instant::now();
+        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            let s = status(&mut r, |_| true);
+            let now = std::time::Instant::now();
+            statuses += 1;
+            // Locked inside a song: that song plays.
+            if s.tc.state == "locked" {
+                if let Some(id) = s.tc.song {
+                    let at = s.playing.as_ref().map(|p| p.song);
+                    if at != Some(id) {
+                        wrong += 1;
+                    }
+                }
+            }
+            // As the window does: the song's start is the earliest of the
+            // last 20 that the statuses imply (they arrive late, never early).
+            if let Some(p) = &s.playing {
+                let start = match p.secs >= 0.0 {
+                    true => now - Duration::from_secs_f64(p.secs),
+                    false => now + Duration::from_secs_f64(-p.secs),
+                };
+                match &mut last {
+                    Some((song, starts, estimate)) if *song == p.song => {
+                        starts.push(start);
+                        if starts.len() > 20 {
+                            starts.remove(0);
+                        }
+                        let new = *starts.iter().min().unwrap();
+                        if starts.len() == 20 {
+                            let moved = match new > *estimate {
+                                true => (new - *estimate).as_secs_f64(),
+                                false => (*estimate - new).as_secs_f64(),
+                            };
+                            worst = worst.max(moved);
+                            if moved > 0.008 {
+                                stumbles += 1;
+                                println!(
+                                    "stumble: song {} at {:.3} s, the start moved {:.1} ms, TC {} {}",
+                                    p.song,
+                                    p.secs,
+                                    moved * 1000.0,
+                                    s.tc.timecode,
+                                    s.tc.state
+                                );
+                            }
+                        }
+                        *estimate = new;
+                    }
+                    _ => last = Some((p.song, vec![start], start)),
+                }
+            } else {
+                last = None;
+            }
+            if let Some(t) = previous {
+                late = late.max(now.duration_since(t).as_secs_f64());
+            }
+            previous = Some(now);
+            if now >= next_minute {
+                next_minute += Duration::from_secs(60);
+                memory.push(rss());
+                println!(
+                    "{:>4} min  {} statuses (longest gap {:.0} ms)  memory {} kB  start moved at most {:.1} ms  wrong song {}  stumbles {}",
+                    memory.len() - 1,
+                    statuses,
+                    late * 1000.0,
+                    memory.last().unwrap(),
+                    worst * 1000.0,
+                    wrong,
+                    stumbles
+                );
+            }
+        }
+        // A status or two at a song change may lag the timecode's song.
+        let ratio = wrong as f64 / statuses.max(1) as f64;
+        assert!(
+            ratio < 0.001,
+            "{wrong} of {statuses} statuses in the wrong song"
+        );
+        assert_eq!(stumbles, 0, "song time stumbled; worst {worst}");
+        // After the first ten minutes memory stays (within 10 MB).
+        if memory.len() > 12 {
+            let settled = memory[10];
+            let most = memory[10..].iter().copied().max().unwrap();
+            println!("memory after 10 min {settled} kB, most {most} kB");
+            assert!(
+                most < settled + 10_000,
+                "memory grows: {settled} -> {most} kB"
+            );
+        }
+    });
+    send(&mut w, &ToEngine::Quit);
+    e.thread.join().unwrap();
+}

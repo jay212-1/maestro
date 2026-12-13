@@ -2,8 +2,17 @@
 
 ## 1.0.0
 
-Maestro makes click tracks now; it no longer plays the click live.
+Maestro makes click tracks now; it no longer plays the click live. Since 0.11.0 (the last release):
+songs get their audio files (stems) with roles; tempo, tempo changes, time signature and bar 1 are
+detected in them; click, cues and stems are exported as WAV or MP3 per song or as the whole setlist,
+with free channel layouts; songs can be listened to in the editor; the conductor screens follow
+Show Master's timecode. Details in 0.12.0 to 0.14.0 below. A guide (German): docs/ANLEITUNG.md.
 
+- Long run: a soak test follows MTC through three songs for an hour (any length with
+  `SOAK_MINUTES`): always the timecode's song, the screen's start estimate moves by less than half a
+  frame, memory stays.
+- Detect tempo reads the audio piece by piece and mixes it to one channel at once: a long file
+  with many channels no longer sits in memory as a whole.
 - SHOW is monitoring: the timecode's state and time, the song the timecode is in with bar, beat,
   tempo and cues, the next song. Previous and Next pick the entry the screens show while no song
   runs (texts). The conductor screens (monitor and NDI) follow the timecode as before.

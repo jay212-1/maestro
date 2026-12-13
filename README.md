@@ -11,7 +11,7 @@ cues, both, stems of a role (pads, backing vocals …) or silence – for Show M
 Maestro plays nothing during the show: Show Master plays the files, and Maestro's conductor screens
 (a monitor of its own, and NDI) follow its timecode (MIDI timecode over RTP-MIDI, port 5010, or LTC).
 In the editor a song can be listened to with its click. Songs can be imported from Blueprint. The plan
-of 1.0 (German): [docs/PLAN-1.0.md](docs/PLAN-1.0.md).
+of 1.0 (German): [docs/PLAN-1.0.md](docs/PLAN-1.0.md); the guide (German): [docs/ANLEITUNG.md](docs/ANLEITUNG.md).
 
 MP3 files are written with LAME (LGPL); see [NOTICE](NOTICE).
 
@@ -25,7 +25,7 @@ Vizrt NDI AB. Maestro is not a product of Vizrt NDI AB. The NDI runtime has its 
 
 ## Install
 
-There is no release yet. From the source:
+Downloads: [maestro-releases](https://github.com/jay212-1/maestro-releases/releases). From the source:
 
 ```bash
 bash install-mac.sh   # macOS

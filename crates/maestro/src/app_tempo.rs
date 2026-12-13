@@ -80,16 +80,33 @@ fn work(
         if cancel.load(Ordering::Relaxed) {
             return Err(String::new());
         }
-        let (channels, x) = mae_audio::decode::read_all(&s.path, RATE, MAX_SECS)?;
-        let channels = channels.max(1);
-        let at = ((s.offset - start) * f64::from(RATE)).round().max(0.0) as usize;
-        let frames = x.len() / channels;
-        if mix.len() < at + frames {
-            mix.resize(at + frames, 0.0);
-        }
+        // Piece by piece, mixed to one channel at once: a long file in many
+        // channels never sits in memory as a whole.
+        let mut stream = mae_audio::decode::Stream::open(&s.path, RATE)?;
+        let channels = stream.channels.max(1);
         let g = s.gain / channels as f32;
-        for (o, f) in mix[at..].iter_mut().zip(x.chunks_exact(channels)) {
-            *o += f.iter().sum::<f32>() * g;
+        let most = (MAX_SECS * f64::from(RATE)) as usize;
+        let mut at = ((s.offset - start) * f64::from(RATE)).round().max(0.0) as usize;
+        let mut piece = Vec::new();
+        let mut read = 0;
+        while read < most {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(String::new());
+            }
+            piece.clear();
+            let got = stream.read(65_536.min(most - read), &mut piece)?;
+            if got == 0 {
+                break;
+            }
+            let frames = piece.len() / channels;
+            if mix.len() < at + frames {
+                mix.resize(at + frames, 0.0);
+            }
+            for (o, f) in mix[at..].iter_mut().zip(piece.chunks_exact(channels)) {
+                *o += f.iter().sum::<f32>() * g;
+            }
+            at += frames;
+            read += frames;
         }
         set(0.3 * (k + 1) as f32 / n as f32);
     }
