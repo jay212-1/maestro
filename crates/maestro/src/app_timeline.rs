@@ -44,7 +44,7 @@ pub(crate) fn setlist_line(song: &Song, length: f64, rate: mae_core::show::Frame
     };
     let start = song
         .tc_start
-        .map_or("GO".to_string(), |t| format!("TC {}", t.format(rate)));
+        .map_or("no TC".to_string(), |t| format!("TC {}", t.format(rate)));
     format!("{}  ·  {len}  ·  {start}", tempo_line(song))
 }
 
@@ -465,7 +465,7 @@ mod tests {
         });
         assert_eq!(tempo_line(&s), "120-132.5 BPM  4/4, 6/8");
         let rate = mae_core::show::FrameRate::default();
-        assert!(setlist_line(&s, 33.0, rate).ends_with("·  0:33  ·  GO"));
+        assert!(setlist_line(&s, 33.0, rate).ends_with("·  0:33  ·  no TC"));
         s.bars = 0;
         assert!(setlist_line(&s, 33.0, rate).contains("open end"));
         assert_eq!(label_step(40.0), 1);

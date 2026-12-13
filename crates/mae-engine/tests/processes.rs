@@ -144,7 +144,6 @@ fn show() -> ToEngine {
         title: format!("Song {id}"),
         bars,
         count_in: 0,
-        lead: false,
         ..Song::default()
     };
     let mut first = song(1, 100);
@@ -161,36 +160,40 @@ fn show() -> ToEngine {
     }
 }
 
+/// A song playing since `ago_ms`, as an engine that crashed leaves it:
+/// the way to make a song play without timecode.
+fn playing_since(dir: &Path, song: u64, ago_ms: u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let resume = format!(
+        r#"{{"song":{song},"start_ms":{},"saved_ms":{}}}"#,
+        now - ago_ms,
+        now - 100
+    );
+    std::fs::write(dir.join("resume.json"), resume).unwrap();
+}
+
 #[test]
-fn songs_start_stop_and_follow_each_other() {
-    let e = engine();
+fn the_setlist_is_stepped_and_a_song_that_ends_moves_on() {
+    let dir = tempfile::tempdir().unwrap();
+    playing_since(dir.path(), 2, 500);
+    let e = engine_in(dir);
     let (mut w, _) = window(e.dir.path());
     let mut r = BufReader::new(w.try_clone().unwrap());
     send(&mut w, &show());
-    let s = status(&mut r, |s| s.selected == Some(1));
-    assert!(s.playing.is_none() && s.audio.device.is_empty());
+    let s = status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.song == 2));
+    assert!(s.audio.device.is_empty());
     assert!(s.warnings.iter().any(|w| w.contains("missing.wav")));
-    send(&mut w, &ToEngine::Go);
-    let s = status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.beat == 2));
-    assert_eq!(s.playing.unwrap().title, "Song 1");
-    // GO again does nothing; the next one can be prepared meanwhile.
-    send(&mut w, &ToEngine::Go);
-    send(&mut w, &ToEngine::Next);
-    let s = status(&mut r, |s| s.selected == Some(2));
-    assert!(s.playing.unwrap().secs > 0.4);
-    send(&mut w, &ToEngine::Go);
-    status(&mut r, |s| s.playing.as_ref().is_some_and(|p| p.song == 2));
-    // Two seconds later it is over and the third one waits.
+    // Song 2 lasts a bar: then the third one waits.
     let s = status(&mut r, |s| s.playing.is_none());
     assert_eq!(s.selected, Some(3));
     assert!(!e.dir.path().join("resume.json").exists());
-    send(&mut w, &ToEngine::Next);
+    send(&mut w, &ToEngine::Previous);
+    status(&mut r, |s| s.selected == Some(2));
     send(&mut w, &ToEngine::Select { song: 1 });
-    send(&mut w, &ToEngine::Go);
-    status(&mut r, |s| s.playing.is_some());
-    send(&mut w, &ToEngine::Stop);
-    let s = status(&mut r, |s| s.playing.is_none());
-    assert_eq!(s.selected, Some(1));
+    status(&mut r, |s| s.selected == Some(1));
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
@@ -350,23 +353,14 @@ fn timecode_picks_the_song_and_where_it_is() {
         .unwrap();
     let s = status(&mut r, |s| s.playing.is_none());
     assert_eq!((s.tc.state.as_str(), s.tc.song), ("stopped", Some(1)));
-    // PANIC: the timecode is ignored until RESUME.
-    send(&mut w, &ToEngine::Panic);
-    mtc(&sender, hour + 25, 12);
-    let s = status(&mut r, |s| s.tc.held);
-    assert!(s.playing.is_none());
-    send(&mut w, &ToEngine::Resume);
-    mtc(&sender, hour + 50, 12);
-    let s = status(&mut r, |s| s.playing.is_some());
-    assert_eq!(s.playing.unwrap().song, 1);
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }
 
-/// Timecode over RTP-MIDI to the click, to the millisecond: where the
+/// Timecode over RTP-MIDI to the song's place, to the millisecond: where the
 /// engine puts the song against where the timecode says it is.
 #[test]
-fn the_click_meets_the_timecode_within_two_milliseconds() {
+fn the_song_meets_the_timecode_within_two_milliseconds() {
     use mae_core::ipc::{SyncSettings, TcSource};
     use mae_core::show::{Show, Song};
     let dir = tempfile::tempdir().unwrap();
@@ -448,7 +442,7 @@ fn the_click_meets_the_timecode_within_two_milliseconds() {
         true => (start - truth).as_secs_f64(),
         false => -(truth - start).as_secs_f64(),
     };
-    println!("the click is {:+.2} ms off the timecode", off * 1000.0);
+    println!("the song is {:+.2} ms off the timecode", off * 1000.0);
     assert!(off.abs() < 0.002, "{:+.2} ms", off * 1000.0);
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
@@ -582,7 +576,9 @@ fn follows_a_real_show_master() {
 #[test]
 fn statuses_arrive_soon_enough_for_the_screen() {
     use mae_core::show::{Show, Song};
-    let e = engine();
+    let dir = tempfile::tempdir().unwrap();
+    playing_since(dir.path(), 1, 100);
+    let e = engine_in(dir);
     let (mut w, _) = window(e.dir.path());
     let mut r = BufReader::new(w.try_clone().unwrap());
     let show = Show {
@@ -600,7 +596,6 @@ fn statuses_arrive_soon_enough_for_the_screen() {
             dir: PathBuf::from("/nowhere"),
         },
     );
-    send(&mut w, &ToEngine::Go);
     status(&mut r, |s| s.playing.is_some());
     // The start each status implies, on this process's clock.
     let t0 = std::time::Instant::now();
@@ -631,42 +626,6 @@ fn statuses_arrive_soon_enough_for_the_screen() {
     let spread = windows.iter().copied().fold(f64::NEG_INFINITY, f64::max) - best;
     println!("estimate moves by at most {:.2} ms", spread * 1000.0);
     assert!(spread < 0.008, "{spread}");
-    send(&mut w, &ToEngine::Quit);
-    e.thread.join().unwrap();
-}
-
-#[test]
-fn go_on_a_text_moves_on_without_a_sound() {
-    use mae_core::show::{Kind, Show, Song};
-    let e = engine();
-    let (mut w, _) = window(e.dir.path());
-    let mut r = BufReader::new(w.try_clone().unwrap());
-    let text = Song {
-        id: 1,
-        kind: Kind::Text,
-        text: "Welcome".into(),
-        ..Song::default()
-    };
-    let song = Song {
-        id: 2,
-        title: "A".into(),
-        ..Song::default()
-    };
-    let show = Show {
-        songs: vec![text, song],
-        ..Show::default()
-    };
-    send(
-        &mut w,
-        &ToEngine::Load {
-            show: Box::new(show),
-            dir: PathBuf::from("/nowhere"),
-        },
-    );
-    status(&mut r, |s| s.selected == Some(1));
-    send(&mut w, &ToEngine::Go);
-    let s = status(&mut r, |s| s.selected == Some(2));
-    assert!(s.playing.is_none());
     send(&mut w, &ToEngine::Quit);
     e.thread.join().unwrap();
 }

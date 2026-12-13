@@ -1,12 +1,19 @@
 # Maestro
 
-Click, cues and conductor screen for live shows, part of the Showtime Suite. Written in Rust (egui),
-for macOS, Windows and Linux.
+Click tracks with cues and announcements for live shows, and the conductor screen – part of the
+Showtime Suite. Written in Rust (egui), for macOS, Windows and Linux.
 
-**Status: 0.8, in progress.** Songs with tempo maps, click, cues and announcements work, the click on
-phones as a prototype (TCP port 7480), and following timecode from Show Master (MIDI timecode over
-RTP-MIDI, port 5010, or LTC). Remote control over HTTP (port 7480) and OSC (UDP 7481) is off unless
-switched on. The conductor screen runs on a monitor of its own and as an NDI source; songs can be imported from Blueprint. A start screen opens shows; a new show runs through a short setup (audio, screen, timecode). The plan and its milestones (German): [docs/PLAN.md](docs/PLAN.md).
+**Status: 1.0.** Per song: tempo map or the beats of a recording, cues, announcements (German, English,
+French voices) and a spoken count-in. The song's audio files (stems) are imported, their tempo, tempo
+changes, time signature and bar 1 are detected, and the click fits the recording. Export writes WAV
+(any number of channels) or MP3: per song or the whole setlist, each channel carrying the click, the
+cues, both, stems of a role (pads, backing vocals …) or silence – for Show Master or a playback rig.
+Maestro plays nothing during the show: Show Master plays the files, and Maestro's conductor screens
+(a monitor of its own, and NDI) follow its timecode (MIDI timecode over RTP-MIDI, port 5010, or LTC).
+In the editor a song can be listened to with its click. Songs can be imported from Blueprint. The plan
+of 1.0 (German): [docs/PLAN-1.0.md](docs/PLAN-1.0.md).
+
+MP3 files are written with LAME (LGPL); see [NOTICE](NOTICE).
 
 ## NDI
 
@@ -32,12 +39,6 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 MAESTRO_SHOTS=/some/folder cargo test -p maestro --test ui   # UI tests also write screenshots
-```
-
-Measure the click through a loopback device, while Maestro plays into it:
-
-```bash
-cargo run --release -p mae-audio --example listen -- "BlackHole 64ch" 60
 ```
 
 Against a real Show Master (started with `showmaster --headless --local-only --port 7499`):

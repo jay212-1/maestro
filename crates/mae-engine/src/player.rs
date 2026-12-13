@@ -1,19 +1,16 @@
-//! Plays the songs. Lives on a thread of its own in the engine; the sound
-//! itself is made on the audio thread and does not wait for this one.
+//! Where the show is: the song the timecode is in and where in it, for the
+//! conductor screens. Lives on a thread of its own in the engine. Its audio
+//! output is the clock, and plays what is listened to in the editor.
 
 use crate::clock::ClockMap;
 use crate::player_tc::Follow;
 use crate::timecode::{Heard, Input};
 use mae_audio::output::Output;
-use mae_audio::score::Score;
 use mae_audio::{gain, sound};
 use mae_core::file::atomic_write;
-use mae_core::ipc::{
-    AudioSettings, AudioStatus, Device, Phones, Playing, Status, SyncSettings, ToEngine,
-};
-use mae_core::show::{Click, Id, Show, Song};
+use mae_core::ipc::{AudioSettings, AudioStatus, Device, Playing, Status, SyncSettings, ToEngine};
+use mae_core::show::{Id, Show, Song};
 use mae_core::tempo::Timeline;
-use mae_net::Net;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,10 +19,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TICK: Duration = Duration::from_millis(10);
-/// From GO to the first click.
-const LEAD: f64 = 0.5;
-/// The same without the lead: what the output needs.
-const SHORT_LEAD: f64 = 0.06;
 /// An output whose clock stands still for this long is gone.
 const STALLED: Duration = Duration::from_secs(1);
 /// A lost device is tried again this often.
@@ -49,12 +42,9 @@ struct Resume {
 
 pub(crate) struct Play {
     pub(crate) song: Song,
-    click: Click,
-    dir: PathBuf,
     time: Timeline,
-    pub(crate) score: Arc<Score>,
     rate: u32,
-    /// For the phones and the screen: new at every start and move.
+    /// For the screen: new at every start and move.
     pub(crate) key: u64,
     /// The first click, on the output's clock and on the computer's.
     pub(crate) start: i64,
@@ -68,7 +58,6 @@ pub struct Player {
     config: PathBuf,
     /// False: never open a device (tests).
     audio: bool,
-    pub(crate) net: Option<Net>,
     pub(crate) starts: u64,
     pub(crate) sync: SyncSettings,
     pub(crate) input: Option<Input>,
@@ -119,7 +108,6 @@ impl Player {
     pub fn new(
         config: &Path,
         audio: bool,
-        net: Option<Net>,
         status: Arc<Mutex<Status>>,
         devices: Arc<Mutex<Vec<Device>>>,
     ) -> Player {
@@ -139,7 +127,6 @@ impl Player {
             settings: read(&config.join(AUDIO_FILE)).unwrap_or_default(),
             config: config.to_path_buf(),
             audio,
-            net,
             starts: 0,
             status,
             devices,
@@ -168,7 +155,6 @@ impl Player {
     pub fn run(mut self, commands: &Receiver<ToEngine>) {
         self.open();
         self.new_chaser();
-        self.allow();
         loop {
             self.tick();
             self.publish();
@@ -189,14 +175,6 @@ impl Player {
             }
             ToEngine::Next => self.step(1),
             ToEngine::Previous => self.step(-1),
-            ToEngine::Go => self.go(),
-            ToEngine::Stop => {
-                if let Some(p) = &self.playing {
-                    tracing::info!("STOP {}", p.song.title);
-                }
-                self.stopped_by_hand();
-                self.stop();
-            }
             ToEngine::Audio { settings } => {
                 let outs = |s: &AudioSettings| (s.device.clone(), channels(s));
                 let reopen = outs(&settings) != outs(&self.settings);
@@ -227,14 +205,6 @@ impl Player {
                 audio_db,
             } => self.preview(song, from, click_db, audio_db),
             ToEngine::PreviewStop => self.end_preview(),
-            ToEngine::Panic => self.panic(),
-            ToEngine::Resume => self.resume_tc(),
-            ToEngine::Start { number } => {
-                if let Some(s) = self.show.by_number(&number) {
-                    self.selected = Some(s.id);
-                    self.go();
-                }
-            }
             _ => {}
         }
     }
@@ -246,10 +216,6 @@ impl Player {
         let Some(song) = self.show.song(id).cloned() else {
             return;
         };
-        if self.playing.is_some() {
-            self.stopped_by_hand();
-            self.stop();
-        }
         let Some(rate) = self.out.as_ref().map(|o| o.rate) else {
             return;
         };
@@ -328,8 +294,7 @@ impl Player {
         }
     }
 
-    /// Read all sound files now, so that GO finds them in memory; find
-    /// what does not work.
+    /// Find what does not work, e.g. a sound file that cannot be read.
     fn check(&mut self) {
         self.warnings.clear();
         let Some(rate) = self.out.as_ref().map(|o| o.rate) else {
@@ -391,65 +356,16 @@ impl Player {
     fn prepare(&mut self, song: Song) -> Option<Play> {
         let rate = self.out.as_ref()?.rate;
         let time = Timeline::new(&song);
-        let score = self.score(&song, &time, self.show.click, &self.dir.clone(), rate);
         self.starts += 1;
         Some(Play {
             key: self.starts,
-            click: self.show.click,
-            dir: self.dir.clone(),
             song,
             time,
-            score,
             rate,
             start: 0,
             start_at: Instant::now(),
             start_ms: now_ms(),
         })
-    }
-
-    fn score(
-        &mut self,
-        song: &Song,
-        time: &Timeline,
-        click: Click,
-        dir: &Path,
-        rate: u32,
-    ) -> Arc<Score> {
-        let sounds = &mut self.sounds;
-        Arc::new(Score::new(song, time, &click, rate, |file| {
-            load_sound(sounds, &key(dir, file, rate)).ok()
-        }))
-    }
-
-    fn go(&mut self) {
-        let Some(song) = self.selected.and_then(|id| self.show.song(id)).cloned() else {
-            return;
-        };
-        // A text has no click: GO moves on to what comes after it.
-        if song.is_text() {
-            self.step(1);
-            return;
-        }
-        // A second press must not start the song over.
-        if self.playing.as_ref().is_some_and(|p| p.song.id == song.id) {
-            return;
-        }
-        let lead = if song.lead { LEAD } else { SHORT_LEAD };
-        let Some(mut p) = self.prepare(song) else {
-            return;
-        };
-        let Some(out) = &mut self.out else { return };
-        p.start = out.controller.clock() as i64 + (lead * f64::from(out.rate)) as i64;
-        p.start_at = self.map.instant_of(p.start);
-        p.start_ms = now_ms() + (lead * 1000.0) as u64;
-        tracing::info!("GO {}", p.song.title);
-        if !out.controller.play(p.score.clone(), p.start) {
-            tracing::error!("the audio output takes no commands");
-        }
-        self.rejoin = None;
-        self.playing = Some(p);
-        self.follow.by_tc = false;
-        self.save_resume();
     }
 
     /// Start a song whose first click is at `start` (may be past).
@@ -458,14 +374,12 @@ impl Player {
         let Some(mut p) = self.prepare(song) else {
             return;
         };
-        let Some(out) = &mut self.out else { return };
         p.start = start;
         p.start_at = self.map.instant_of(start);
         let ago = Instant::now()
             .saturating_duration_since(p.start_at)
             .as_millis() as u64;
         p.start_ms = now_ms().saturating_sub(ago);
-        out.controller.play(p.score.clone(), start);
         self.rejoin = None;
         self.playing = Some(p);
         self.selected = Some(id);
@@ -474,9 +388,6 @@ impl Player {
 
     pub(crate) fn stop(&mut self) {
         self.follow.by_tc = false;
-        if let Some(out) = &mut self.out {
-            out.controller.stop();
-        }
         self.rejoin = None;
         self.playing = None;
         // Also a resume that was still waiting for its show.
@@ -541,19 +452,18 @@ impl Player {
         }
         if self.rejoin.is_some_and(|t| now >= t) {
             self.rejoin = None;
-            if let (Some(p), Some(out)) = (&mut self.playing, &mut self.out) {
+            if let Some(p) = &mut self.playing {
                 p.start = self.map.sample_at(p.start_at);
-                out.controller.play(p.score.clone(), p.start);
             }
         }
         if let (Some(p), None) = (&mut self.playing, self.rejoin) {
             // The output's clock counts, not the computer's.
             p.start_at = self.map.instant_of(p.start);
         }
-        let over = self.playing.as_ref().is_some_and(|p| {
-            self.rejoin.is_none()
-                && Self::secs(p, &self.map) > p.score.end as f64 / f64::from(p.rate) + 0.1
-        });
+        let over = self
+            .playing
+            .as_ref()
+            .is_some_and(|p| self.rejoin.is_none() && Self::secs(p, &self.map) > p.time.end + 0.1);
         if over {
             let id = self.playing.as_ref().map(|p| p.song.id);
             self.stop();
@@ -670,10 +580,7 @@ impl Player {
         // Its samples count from 0 again.
         self.new_chaser();
         if let Some(mut p) = self.playing.take() {
-            if p.rate != rate {
-                p.score = self.score(&p.song, &p.time, p.click, &p.dir.clone(), rate);
-                p.rate = rate;
-            }
+            p.rate = rate;
             p.start = self.map.sample_at(p.start_at);
             self.playing = Some(p);
             self.rejoin = Some(now + SETTLE);
@@ -690,17 +597,6 @@ impl Player {
 
     fn publish(&mut self) {
         let preview = self.preview_at();
-        let mut phones = Phones::default();
-        if let Some(net) = &self.net {
-            phones = net.phones();
-            phones.urls = lock(&self.status).phones.urls.clone();
-            match &self.playing {
-                // After a crash: the phones go on until it is clear how.
-                None if self.resume.is_some() => {}
-                None => net.silence(),
-                Some(p) => net.play(p.key, p.start_at, || (&p.song.title, &p.time, &p.click)),
-            }
-        }
         let playing = self.playing.as_ref().map(|p| {
             let secs = Self::secs(p, &self.map);
             let beat = p.time.beat_at(secs).or(p.time.beats.first());
@@ -745,7 +641,6 @@ impl Player {
             selected: self.selected,
             playing,
             warnings: self.warnings.clone(),
-            phones,
             sync: self.sync.clone(),
             tc,
             ndi,

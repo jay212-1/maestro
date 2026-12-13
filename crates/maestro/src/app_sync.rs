@@ -1,11 +1,11 @@
-//! Timecode and remote control: the song's start on the timecode, the
+//! Timecode: the song's start on the timecode, the
 //! settings of this computer, and what the timecode does now.
 
 use crate::app::App;
 use crate::theme;
 use egui::{Color32, ComboBox, DragValue, RichText, TextEdit, Ui};
 use mae_core::ipc::{Device, SyncSettings, TcSource, ToEngine};
-use mae_core::show::{FrameRate, OnLoss, Song, Timecode};
+use mae_core::show::{FrameRate, Song, Timecode};
 use std::sync::mpsc::{channel, Receiver};
 
 pub const RATES: [FrameRate; 6] = [
@@ -28,7 +28,6 @@ pub struct TcEdit {
 /// The settings window.
 pub struct SyncWindow {
     pub(crate) s: SyncSettings,
-    allow: String,
     inputs: Vec<Device>,
     finding: Option<Receiver<Vec<Device>>>,
 }
@@ -46,7 +45,7 @@ pub(crate) fn song_timecode(ui: &mut Ui, song: &mut Song, rate: FrameRate, edit:
         let r = ui
             .add(
                 TextEdit::singleline(&mut edit.text)
-                    .hint_text("none: GO starts it")
+                    .hint_text("none")
                     .desired_width(130.0)
                     .font(egui::TextStyle::Monospace),
             )
@@ -66,20 +65,9 @@ pub(crate) fn song_timecode(ui: &mut Ui, song: &mut Song, rate: FrameRate, edit:
         if r.lost_focus() {
             edit.text = song.tc_start.map(|t| t.format(rate)).unwrap_or_default();
         }
-        r.on_hover_text("Where the first click is (with the count-in) on Show Master's timecode");
-        if song.tc_start.is_some() {
-            ui.add_space(12.0);
-            ui.label("When the timecode stops coming");
-            ComboBox::from_id_salt("on_loss")
-                .selected_text(match song.on_loss {
-                    OnLoss::Stop => "stop",
-                    OnLoss::Run => "play on",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut song.on_loss, OnLoss::Stop, "stop");
-                    ui.selectable_value(&mut song.on_loss, OnLoss::Run, "play on");
-                });
-        }
+        r.on_hover_text(
+            "Where the song's export file starts on Show Master's timecode (Export can set it)",
+        );
     });
 }
 
@@ -102,9 +90,6 @@ impl App {
         let t = &self.status.tc;
         if self.status.sync.source == TcSource::Off {
             return None;
-        }
-        if t.held {
-            return Some(("Timecode ignored (PANIC)".into(), theme::WARN));
         }
         let color = match t.state.as_str() {
             "locked" => theme::OK,
@@ -132,11 +117,10 @@ impl App {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         let made = std::thread::Builder::new().spawn(move || {
-            let _ = tx.send(mae_audio::check::inputs());
+            let _ = tx.send(mae_audio::output::inputs());
             ctx.request_repaint();
         });
         SyncWindow {
-            allow: s.allow.join(", "),
             s,
             inputs: Vec::new(),
             finding: made.is_ok().then_some(rx),
@@ -148,7 +132,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Timecode and remote control")
+        egui::Window::new("Timecode")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -165,7 +149,7 @@ impl App {
         }
     }
 
-    /// Timecode and remote control of `self.sync`; changes go to the engine.
+    /// Timecode settings of `self.sync`; changes go to the engine.
     pub(crate) fn sync_settings(&mut self, ui: &mut Ui) {
         let Some(w) = &mut self.sync else { return };
         if let Some(all) = w.finding.as_ref().and_then(|f| f.try_recv().ok()) {
@@ -187,7 +171,7 @@ impl App {
         }
         if w.s.source != TcSource::Off {
             ui.horizontal(|ui| {
-                ui.label("Goes on by itself for");
+                ui.label("Screens go on by themselves for");
                 ui.add(
                     DragValue::new(&mut w.s.freewheel_ms)
                         .range(0..=10_000)
@@ -206,38 +190,6 @@ impl App {
                 ui.label(RichText::new(&tc.input).color(theme::MUTED));
             }
             if let Some(e) = &tc.error {
-                ui.colored_label(theme::ERROR, e);
-            }
-        }
-        ui.separator();
-        ui.checkbox(&mut w.s.remote, "Take commands over HTTP and OSC");
-        if w.s.remote {
-            let port = self
-                .status
-                .phones
-                .urls
-                .first()
-                .cloned()
-                .unwrap_or("http://<this computer>:7480".into());
-            ui.label(
-                RichText::new(format!(
-                    "{port}/api/v1/start?song=12   (the song's No.; also go, stop, next, previous, panic, resume)\nOSC on UDP port 7481: /maestro/start 12 (or \"3a\"), /maestro/stop, ..."
-                ))
-                .monospace()
-                .small(),
-            );
-            ui.horizontal(|ui| {
-                ui.label("Only from");
-                let r = ui.add(TextEdit::singleline(&mut w.allow).hint_text("all addresses").desired_width(260.0));
-                r.on_hover_text("Addresses separated by commas, e.g. the Show Master computer. This computer may always.");
-            });
-            w.s.allow = w
-                .allow
-                .split([',', ' '])
-                .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
-                .map(String::from)
-                .collect();
-            if let Some(e) = &tc.remote_error {
                 ui.colored_label(theme::ERROR, e);
             }
         }

@@ -60,7 +60,6 @@ pub struct App {
     pub edit: Option<Id>,
     /// The audio window is open.
     pub audio: Option<AudioSettings>,
-    pub phones_open: bool,
     /// The start screen's form.
     pub start: crate::app_start::StartState,
     /// The new show is being set up: which step.
@@ -78,9 +77,6 @@ pub struct App {
     pub(crate) frames: crate::app_screen::FrameMeter,
     pub(crate) sync: Option<crate::app_sync::SyncWindow>,
     pub(crate) tc_edit: crate::app_sync::TcEdit,
-    /// Which address the QR code shows.
-    pub(crate) url: usize,
-    pub(crate) check: Option<crate::app_phones::SyncCheck>,
     pub(crate) ctx: egui::Context,
     pub(crate) taps: Vec<(usize, Instant)>,
     pub(crate) speaking: Vec<(Id, String)>,
@@ -128,7 +124,6 @@ impl App {
             sent: Vec::new(),
             edit: None,
             audio: None,
-            phones_open: false,
             start: Default::default(),
             setup: None,
             importing: None,
@@ -143,8 +138,6 @@ impl App {
             frames: Default::default(),
             sync: None,
             tc_edit: Default::default(),
-            url: 0,
-            check: None,
             ctx: ctx.clone(),
             taps: Vec::new(),
             speaking: Vec::new(),
@@ -585,7 +578,6 @@ impl App {
             });
         if editing && setup.is_none() {
             self.audio_window(ui.ctx());
-            self.check_window(ui.ctx());
             self.sync_window(ui.ctx());
             self.screen_settings(ui.ctx());
             self.about_window(ui.ctx());
@@ -595,7 +587,6 @@ impl App {
         // Also during the setup: a Blueprint file with several setlists asks which.
         self.import_window(ui.ctx());
         self.screen_window(ui.ctx());
-        self.phones_window(ui.ctx());
         self.ask_window(ui.ctx());
     }
 
@@ -640,7 +631,6 @@ impl App {
                             self.export = None;
                             self.mode = Mode::Show;
                             self.audio = None;
-                            self.check = None;
                             self.sync = None;
                             self.screen_open = false;
                             self.files = None;
@@ -653,7 +643,11 @@ impl App {
             }
             if editable {
                 ui.add_space(16.0);
-                if ui.button("Audio outputs").clicked() {
+                if ui
+                    .button("Preview output")
+                    .on_hover_text("Where listening in the editor is heard")
+                    .clicked()
+                {
                     self.audio = match self.audio {
                         Some(_) => None,
                         None => Some(self.status.settings.clone()),
@@ -679,12 +673,6 @@ impl App {
                 if ui.button("Timecode").clicked() {
                     self.toggle_sync();
                 }
-                if ui.button("Sync Check").clicked() {
-                    self.toggle_check();
-                }
-            }
-            if ui.button("Phones").clicked() {
-                self.phones_open = !self.phones_open;
             }
         });
     }
@@ -748,7 +736,7 @@ impl App {
             }
             ui.separator();
             let (text, color) = match self.silent() {
-                Some(e) => (format!("No sound: {e}"), theme::ERROR),
+                Some(e) => (format!("Preview output: {e}"), theme::WARN),
                 None => {
                     let a = &self.status.audio;
                     (format!("{}  {} Hz", a.device, a.rate), theme::OK)
@@ -764,10 +752,6 @@ impl App {
                 ui.label(RichText::new(text).small().color(color));
             }
             if let Some((text, color)) = self.tc_line() {
-                ui.separator();
-                ui.label(RichText::new(text).small().color(color));
-            }
-            if let Some((text, color)) = self.phones_line() {
                 ui.separator();
                 ui.label(RichText::new(text).small().color(color));
             }

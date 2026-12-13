@@ -1,10 +1,12 @@
-//! SHOW: where the music is, large, and the buttons to run it.
+//! SHOW: where the music is on the timecode, large. Maestro plays nothing
+//! here: Show Master plays the click with the tracks, the timecode tells
+//! Maestro where the show is, and the conductor screens follow.
 
 use crate::app::{App, Mode};
 use crate::app_edit::mmss;
 use crate::theme;
 use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui};
-use mae_core::ipc::ToEngine;
+use mae_core::ipc::{TcSource, ToEngine};
 use mae_core::show::Song;
 
 fn title(s: Option<&Song>) -> String {
@@ -27,16 +29,29 @@ impl App {
         self.doc.as_ref()?.show.song(id?)
     }
 
-    pub(crate) fn go(&mut self) {
-        if self.mode == Mode::Edit {
-            if let Some(song) = self.edit {
-                self.send(ToEngine::Select { song });
-            }
+    /// Listen to the song being edited, or stop listening.
+    fn listen_key(&mut self) {
+        if self.preview_seen.is_some() {
+            self.send(ToEngine::PreviewStop);
+            return;
         }
-        self.send(ToEngine::Go);
+        let Some(song) = self
+            .edit
+            .filter(|id| self.song(Some(*id)).is_some_and(|s| !s.is_text()))
+        else {
+            return;
+        };
+        let from = self.cursor.get(&song).copied().unwrap_or(0.0);
+        let (click_db, audio_db) = self.preview_db;
+        self.send(ToEngine::Preview {
+            song,
+            from,
+            click_db,
+            audio_db,
+        });
     }
 
-    /// Space, Esc and the arrows.
+    /// Space (listen, in EDIT) and the arrows (the entry on the screens, in SHOW).
     pub(crate) fn keys(&mut self, ctx: &egui::Context) {
         use egui::Key;
         if self.mode == Mode::Show {
@@ -66,8 +81,10 @@ impl App {
         });
         for k in pressed {
             match k {
-                Key::Space => self.go(),
-                Key::Escape => self.send(ToEngine::Stop),
+                Key::Space if self.mode == Mode::Edit => self.listen_key(),
+                Key::Escape if self.mode == Mode::Edit && self.preview_seen.is_some() => {
+                    self.send(ToEngine::PreviewStop);
+                }
                 Key::ArrowLeft | Key::ArrowUp if self.mode == Mode::Show => {
                     self.send(ToEngine::Previous);
                 }
@@ -115,101 +132,73 @@ impl App {
         }
     }
 
+    /// What the timecode says, in a line.
+    fn tc_text(&self) -> (String, Color32) {
+        let t = &self.status.tc;
+        if self.status.sync.source == TcSource::Off {
+            return ("Timecode off: the screens wait".into(), theme::WARN);
+        }
+        let color = match t.state.as_str() {
+            "locked" => theme::OK,
+            "freewheel" | "locking" | "stopped" => theme::WARN,
+            _ if t.error.is_some() => theme::ERROR,
+            _ => theme::MUTED,
+        };
+        let tc = match t.timecode.is_empty() {
+            true => "--:--:--:--".to_string(),
+            false => t.timecode.clone(),
+        };
+        (format!("TC {tc}   {}", t.state), color)
+    }
+
     pub(crate) fn transport(&mut self, ui: &mut Ui) {
         let big = self.mode == Mode::Show;
-        let h = if big { 76.0 } else { 34.0 };
-        let size = if big { 26.0 } else { 15.0 };
-        let songs = self.doc.as_ref().is_some_and(|d| !d.show.songs.is_empty());
-        let ready = songs && self.connected();
-        let playing = self.status.playing.is_some();
+        let ready = self.doc.as_ref().is_some_and(|d| !d.show.songs.is_empty()) && self.connected();
         ui.horizontal(|ui| {
-            let w = |part: f32| if big { part } else { 90.0 };
-            let held = self.status.tc.held;
-            let panic = held || self.status.sync.source != mae_core::ipc::TcSource::Off;
-            let gaps = if panic { 4.0 } else { 3.0 };
-            let full = ui.available_width() - gaps * ui.spacing().item_spacing.x;
-            // Without PANIC, STOP and GO share its room.
-            let spare = if panic { 0.0 } else { 0.07 };
-            let button =
-                |ui: &mut Ui, on: bool, width: f32, t: &str, ink: Color32, fill: Color32| {
-                    let b = egui::Button::new(RichText::new(t).size(size).strong().color(ink))
-                        .fill(fill);
-                    ui.add_enabled_ui(on, |ui| ui.add_sized([width, h], b).clicked())
-                        .inner
-                };
             if big {
-                let c = theme::CARD;
-                if button(ui, ready, full * 0.13, "Previous", theme::TEXT, c) {
-                    self.send(ToEngine::Previous);
+                let full = ui.available_width();
+                for (t, step) in [("Previous", ToEngine::Previous), ("Next", ToEngine::Next)] {
+                    let b =
+                        egui::Button::new(RichText::new(t).size(20.0).strong()).fill(theme::CARD);
+                    let hit = ui
+                        .add_enabled_ui(ready, |ui| ui.add_sized([full * 0.13, 56.0], b))
+                        .inner
+                        .on_hover_text("The entry the screens show while no song runs (texts)")
+                        .clicked();
+                    if hit {
+                        self.send(step);
+                    }
                 }
-                if button(ui, ready, full * 0.13, "Next", theme::TEXT, c) {
-                    self.send(ToEngine::Next);
-                }
+                ui.add_space(16.0);
             }
-            // PANIC: silence, and the timecode is ignored until RESUME.
-            let (t, ink, fill) = match held {
-                true => ("RESUME", theme::ON_BRAND, theme::WARN),
-                false => ("PANIC", Color32::WHITE, Color32::from_rgb(127, 29, 29)),
+            let (text, color) = self.tc_text();
+            let size = if big { 22.0 } else { 13.0 };
+            ui.label(
+                RichText::new(text)
+                    .size(size)
+                    .strong()
+                    .color(color)
+                    .monospace(),
+            );
+            let playing = match &self.status.playing {
+                Some(p) if p.beat == 0 => format!("{}  …", p.title),
+                Some(p) => format!(
+                    "{}   bar {}  beat {}   {:.1} BPM   {}",
+                    p.title,
+                    p.bar,
+                    p.beat,
+                    p.bpm,
+                    mmss(p.secs)
+                ),
+                None if !big => "Space: listen to the song   Esc: stop listening".into(),
+                None => String::new(),
             };
-            if panic && button(ui, self.connected(), w(full * 0.14), t, ink, fill) {
-                self.send(if held {
-                    ToEngine::Resume
-                } else {
-                    ToEngine::Panic
-                });
-            }
-            // Stop is never locked.
-            let fill = if playing { theme::ERROR } else { theme::CARD };
-            if button(
-                ui,
-                true,
-                w(full * (0.22 + spare)),
-                "STOP",
-                Color32::WHITE,
-                fill,
-            ) {
-                self.send(ToEngine::Stop);
-            }
-            let dark = Color32::from_rgb(3, 30, 13);
-            let hit = button(ui, ready, w(full * (0.38 + spare)), "GO", dark, theme::OK);
-            if hit {
-                self.go();
-            }
-            if !big {
-                let text = match &self.status.playing {
-                    Some(p) if p.beat == 0 => format!("{}  …", p.title),
-                    Some(p) => format!(
-                        "{}   bar {}  beat {}   {:.1} BPM   {}",
-                        p.title,
-                        p.bar,
-                        p.beat,
-                        p.bpm,
-                        mmss(p.secs)
-                    ),
-                    None => "Space: GO   Esc: STOP".into(),
-                };
-                ui.label(RichText::new(text).color(theme::MUTED));
-            }
+            ui.add_space(16.0);
+            ui.label(RichText::new(playing).size(size).color(theme::MUTED));
         });
     }
 
     pub(crate) fn show_page(&mut self, ui: &mut Ui) {
-        if let Some(why) = self.silent() {
-            egui::Frame::NONE
-                .fill(theme::ERROR)
-                .corner_radius(6)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!("NO SOUND: {why}"))
-                            .size(18.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                });
-            ui.add_space(6.0);
-        }
         let unit = (ui.available_height() / 100.0).clamp(3.0, 12.0);
         let big = |t: String, size: f32, c: Color32| {
             egui::Label::new(RichText::new(t).size(size * unit).strong().color(c)).truncate()
@@ -233,7 +222,7 @@ impl App {
                 );
                 ui.add_space(3.0 * unit);
                 ui.label(
-                    RichText::new("GO moves on to the next entry")
+                    RichText::new("Next moves on to the next entry")
                         .size(16.0)
                         .color(theme::MUTED),
                 );
@@ -243,7 +232,13 @@ impl App {
         let Some(p) = &self.status.playing else {
             ui.add_space(18.0 * unit);
             ui.vertical_centered(|ui| {
-                ui.add(big("READY".into(), 4.0, theme::MUTED));
+                let wait = match self.status.sync.source {
+                    TcSource::Off => "TIMECODE IS OFF",
+                    _ => "WAITING FOR TIMECODE",
+                };
+                ui.add(big(wait.into(), 4.0, theme::MUTED));
+                // Where the timecode stands, else what was picked.
+                let next = self.song(self.status.tc.song).or(next);
                 ui.add(big(title(next), 12.0, theme::TEXT));
                 if let Some(s) = next {
                     let t = s.tempo.first().copied().unwrap_or_default();
@@ -304,7 +299,7 @@ impl App {
         });
         if next.is_some_and(|s| s.id != p.song) {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                let t = format!("GO starts: {}", title(next));
+                let t = format!("Next: {}", title(next));
                 ui.label(RichText::new(t).size(16.0).color(theme::WARN));
             });
         }

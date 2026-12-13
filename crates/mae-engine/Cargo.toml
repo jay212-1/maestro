@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 mae-core.workspace = true
 mae-audio.workspace = true
-mae-net.workspace = true
 sm-timecode.workspace = true
 sm-rtpmidi.workspace = true
 sm-mdns.workspace = true

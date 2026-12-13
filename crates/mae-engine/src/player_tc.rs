@@ -6,12 +6,11 @@ use crate::player::Player;
 use crate::timecode::Heard;
 use mae_core::chase::{ChaseStep, Chaser, TcObservation};
 use mae_core::ipc::{SyncSettings, TcInfo, TcSource};
-use mae_core::show::{Id, OnLoss};
 use mae_core::tc::{frame_secs, song_at, spans, Span};
 use sm_timecode::{convert_frame, FrameRate, TcTransport, Timecode};
 use std::time::{Duration, Instant};
 
-/// The next song is sent to the output this long before its first click.
+/// The next song is taken this long before its start.
 const AHEAD: f64 = 0.08;
 /// A song is moved only when it is this much off (seconds).
 const MOVE: f64 = 0.001;
@@ -32,8 +31,6 @@ pub struct Follow {
     pub spans: Vec<Span>,
     /// The song playing was started by the timecode.
     pub by_tc: bool,
-    /// STOP was pressed in this song: the timecode does not start it again.
-    pub stopped: Option<Id>,
     /// The last timecode heard.
     pub last: Option<(Timecode, FrameRate)>,
     /// Where it is while stopped (frame at the show's rate).
@@ -45,7 +42,6 @@ impl Player {
     pub(crate) fn sync_settings(&mut self, s: SyncSettings) {
         let restart = self.sync.source != s.source || self.follow.chaser.is_none();
         self.sync = s;
-        self.allow();
         if let Some(i) = &mut self.input {
             i.apply(&self.sync);
         }
@@ -54,26 +50,12 @@ impl Player {
         }
     }
 
-    pub(crate) fn allow(&self) {
-        if let Some(n) = &self.net {
-            n.set_allow(mae_net::remote::Allow {
-                on: self.sync.remote,
-                from: self.sync.allow.clone(),
-            });
-        }
-    }
-
     /// Anew when the output's clock starts over, or the rate changed.
     pub(crate) fn new_chaser(&mut self) {
         let rate = self.out.as_ref().map_or(48_000, |o| o.rate);
-        let held = self.follow.chaser.as_ref().is_some_and(Chaser::held);
         self.follow.chaser = (self.sync.source != TcSource::Off).then(|| {
             let s = &self.sync;
-            let mut c = Chaser::new(self.show.rate, rate, s.lock_frames, s.freewheel_ms);
-            if held {
-                c.hold();
-            }
-            c
+            Chaser::new(self.show.rate, rate, s.lock_frames, s.freewheel_ms)
         });
     }
 
@@ -85,27 +67,6 @@ impl Player {
         }
     }
 
-    pub(crate) fn panic(&mut self) {
-        tracing::warn!("PANIC");
-        self.stop();
-        if let Some(c) = &mut self.follow.chaser {
-            c.hold();
-        }
-    }
-
-    pub(crate) fn resume_tc(&mut self) {
-        if let Some(c) = &mut self.follow.chaser {
-            c.release();
-        }
-    }
-
-    /// The person pressed STOP.
-    pub(crate) fn stopped_by_hand(&mut self) {
-        if self.follow.by_tc {
-            self.follow.stopped = self.playing.as_ref().map(|p| p.song.id);
-        }
-    }
-
     fn now_sample(&self) -> u64 {
         self.map.sample_at(Instant::now()).max(0) as u64
     }
@@ -114,7 +75,7 @@ impl Player {
     pub(crate) fn chase(&mut self) {
         let heard: Vec<Heard> = self.heard.try_iter().collect();
         if let Some(i) = &mut self.input {
-            i.poll(self.net.as_ref().map(mae_net::Net::port).filter(|p| *p > 0));
+            i.poll(None);
         }
         if self.follow.chaser.is_none() {
             return;
@@ -152,10 +113,7 @@ impl Player {
         }
         for s in steps {
             match s {
-                ChaseStep::Lock(t) | ChaseStep::Jump(t) => {
-                    self.follow.stopped = None;
-                    self.follow_to(t, true);
-                }
+                ChaseStep::Lock(t) | ChaseStep::Jump(t) => self.follow_to(t, true),
                 ChaseStep::Reanchor(t, _) => self.follow_to(t, false),
                 ChaseStep::Stop(f) | ChaseStep::Reverse(f) => {
                     self.follow.at = Some(f);
@@ -164,11 +122,7 @@ impl Player {
                     }
                 }
                 ChaseStep::Lost => {
-                    let keep = self
-                        .playing
-                        .as_ref()
-                        .is_some_and(|p| p.song.on_loss == OnLoss::Run);
-                    if self.follow.by_tc && !keep {
+                    if self.follow.by_tc {
                         tracing::warn!("timecode lost");
                         self.stop();
                     }
@@ -205,9 +159,6 @@ impl Player {
             }
             return;
         };
-        if self.follow.stopped.is_some_and(|s| s != id) {
-            self.follow.stopped = None;
-        }
         let Some(rate) = self.out.as_ref().map(|o| f64::from(o.rate)) else {
             return;
         };
@@ -220,15 +171,9 @@ impl Player {
                     p.key = self.starts;
                     p.start = start;
                     p.start_at = self.map.instant_of(start);
-                    if let Some(out) = &mut self.out {
-                        out.controller.play(p.score.clone(), start);
-                    }
                 }
                 return;
             }
-        }
-        if self.follow.stopped == Some(id) {
-            return;
         }
         let Some(song) = self.show.song(id).cloned() else {
             return;
@@ -267,14 +212,12 @@ impl Player {
             song: secs
                 .and_then(|s| song_at(&self.follow.spans, s, 0.0))
                 .map(|x| x.0),
-            held: c.is_some_and(Chaser::held),
             peers: self
                 .input
                 .as_ref()
                 .map(crate::timecode::Input::peers)
                 .unwrap_or_default(),
             found,
-            remote_error: self.net.as_ref().and_then(mae_net::Net::remote_error),
         }
     }
 }

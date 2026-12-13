@@ -552,7 +552,7 @@ pub(crate) fn text_entry(ui: &mut Ui, song: &mut Song) {
     .labelled_by(l.id);
     ui.label(
         RichText::new(
-            "Shown while this entry is selected and no song plays. GO moves on to the next entry.",
+            "Shown while this entry is selected and no song plays. Next (in SHOW) moves on.",
         )
         .small()
         .color(theme::MUTED),

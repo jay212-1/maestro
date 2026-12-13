@@ -300,3 +300,18 @@ fn open(
         },
     ))
 }
+
+/// The audio inputs of this computer (for LTC). Can take seconds.
+pub fn inputs() -> Vec<mae_core::ipc::Device> {
+    let Ok(all) = cpal::default_host().devices() else {
+        return Vec::new();
+    };
+    all.filter_map(|d| {
+        let c = d.default_input_config().ok()?;
+        Some(mae_core::ipc::Device {
+            name: d.name().ok()?,
+            channels: usize::from(c.channels()),
+        })
+    })
+    .collect()
+}

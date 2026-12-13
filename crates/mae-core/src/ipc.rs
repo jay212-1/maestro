@@ -41,22 +41,11 @@ pub enum ToEngine {
     },
     Next,
     Previous,
-    /// Start the selected song. Nothing happens if it is playing already.
-    Go,
-    Stop,
     Audio {
         settings: AudioSettings,
     },
     Sync {
         settings: SyncSettings,
-    },
-    /// Silence; the timecode is ignored until `Resume`.
-    Panic,
-    Resume,
-    /// Start the song with this number (its own, or its place from 1);
-    /// remote control.
-    Start {
-        number: String,
     },
     /// Listen to a song in the editor from `from` seconds (song time):
     /// its audio, click and cues on outputs 1 and 2.
@@ -110,7 +99,6 @@ pub struct Status {
     pub playing: Option<Playing>,
     /// Things in the show that do not work, e.g. a sound file that is missing.
     pub warnings: Vec<String>,
-    pub phones: Phones,
     pub sync: SyncSettings,
     pub tc: TcInfo,
     #[serde(default)]
@@ -242,7 +230,7 @@ impl TcSource {
     }
 }
 
-/// Timecode and remote control, per computer.
+/// Timecode, per computer.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct SyncSettings {
@@ -257,14 +245,10 @@ pub struct SyncSettings {
     /// From 0.
     pub ltc_channel: u16,
     pub lock_frames: u32,
-    /// The click goes on for so long when the timecode stops coming.
+    /// The screens go on for so long when the timecode stops coming.
     pub freewheel_ms: u32,
     /// The timecode comes this much late.
     pub latency_ms: i32,
-    /// HTTP and OSC commands are taken.
-    pub remote: bool,
-    /// From these addresses only; empty: from all.
-    pub allow: Vec<String>,
 }
 
 impl Default for SyncSettings {
@@ -279,8 +263,6 @@ impl Default for SyncSettings {
             lock_frames: 4,
             freewheel_ms: 2000,
             latency_ms: 0,
-            remote: false,
-            allow: Vec::new(),
         }
     }
 }
@@ -296,37 +278,9 @@ pub struct TcInfo {
     pub timecode: String,
     /// The song there (also while stopped: where it would be).
     pub song: Option<Id>,
-    pub held: bool,
     /// RTP-MIDI sessions connected, and others found on the network (name, address).
     pub peers: Vec<String>,
     pub found: Vec<(String, String)>,
-    /// Something wrong with HTTP / OSC.
-    pub remote_error: Option<String>,
-}
-
-/// Phones that play the click.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct Phones {
-    /// Where they find the page.
-    pub urls: Vec<String>,
-    pub error: Option<String>,
-    pub list: Vec<Phone>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct Phone {
-    pub name: String,
-    /// 0: it is gone.
-    pub connections: u32,
-    pub headphones: String,
-    /// The click is pulled forward by this much.
-    pub delay_ms: f64,
-    /// How well it knows the time (95 %).
-    pub sync_ms: Option<f64>,
-    /// What its browser says: "running" is good.
-    pub audio: String,
-    /// Clicks that came too late to be played.
-    pub missed: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

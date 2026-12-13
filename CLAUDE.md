@@ -1,8 +1,10 @@
 # Maestro – notes for Claude Code
 
-Click, cues, announcements and conductor screen of the Showtime Suite. Rust workspace, built like the
-other suite apps (Pulse, Show Master). **A crash or a click out of sync is a showstopper:** fewer
-features, but reliable ones. The approved plan is `docs/PLAN.md`.
+Click tracks with cues and announcements, exported as audio files for Show Master, and the conductor
+screens that follow Show Master's timecode – part of the Showtime Suite. Rust workspace, built like the
+other suite apps (Pulse, Show Master). **A crash, a click file off the grid or a screen out of sync is a
+showstopper:** fewer features, but reliable ones. Since 1.0 Maestro plays no click live; the plan of that
+change is `docs/PLAN-1.0.md` (the earlier plan: `docs/PLAN.md`).
 
 ## Git workflow
 
@@ -30,19 +32,19 @@ there). No release without Jan's go-ahead.
   `MAESTRO_CONFIG_DIR` (`paths.rs`), import from Blueprint's exchange file (`blueprint.rs`).
 - `crates/mae-tempo` – tempo detection (pure: samples in, beats/sections/meter/bar 1 out); the editor side is
   `maestro/src/app_tempo.rs`.
-- `crates/mae-audio` – the click: `score.rs` (a song as sample positions), `render.rs` (the audio
-  thread: no allocation, no locks), `output.rs` (the device, or a silent clock).
+- `crates/mae-audio` – sound: `score.rs` (a song's click and cues as sample positions), `decode.rs`
+  (reading audio files), `bounce.rs` (a song with its stems to channels, offline), `export.rs` and
+  `mp3.rs` (the files), `preview.rs` (listening in the editor), `render.rs` (the audio thread: no
+  allocation, no locks), `output.rs` (the device, or a silent clock).
 - `crates/mae-view` – the conductor screen: `scene.rs` (what it shows at a moment), `paint.rs` (drawing it
   with egui, for the monitor and NDI), `clock.rs` (the engine's song time on this process's clock).
-- `crates/mae-net` – the click on phones: web server, and the page (`phone.html`); `remote.rs`:
-  commands over HTTP and OSC.
 - `crates/sm-timecode`, `sm-rtpmidi`, `sm-mdns` – copies from Show Master / Lantern, left as they are.
   A fix there belongs in the other apps too. `mae-core/src/chase.rs` is a copy of Show Master's too.
-- `crates/mae-engine` – `player.rs` (the transport, a thread of its own), `player_tc.rs` (following timecode), `timecode.rs` (MTC / LTC in), `server.rs` (the engine process, restarts a vanished window), `ndi.rs` (keeps the NDI process running), `link.rs` (the
+- `crates/mae-engine` – `player.rs` (where the show is, from the timecode, for the screens; a thread of its own), `player_tc.rs` (following timecode), `timecode.rs` (MTC / LTC in), `server.rs` (the engine process, restarts a vanished window), `ndi.rs` (keeps the NDI process running), `link.rs` (the
   window's side, restarts a vanished engine), `log.rs`.
 - `crates/maestro` – the one program: the egui window, with `--engine` the engine, with `--ndi` the NDI
   process (`ndi/`: `out.rs` the NDI runtime, a copy from Lantern; `render.rs` egui on the GPU without a window). `app_edit.rs`,
-  `app_show.rs`: the two modes; `app_sync.rs`: timecode and remote control; `app_screen.rs`: the conductor screen
+  `app_show.rs`: the two modes; `app_sync.rs`: timecode; `app_stems.rs`: a song's audio files; `app_export.rs`: the export window; `app_screen.rs`: the conductor screen
   window, its layout editor and the NDI settings; `app_import.rs`: import from Blueprint; `app_start.rs`: start screen, new-show form, banner; `app_setup.rs`: the setup a new show runs through (the same contents as the windows Audio outputs, Screen, Timecode); `platform.rs` is a copy from Lantern; `say.rs`: announcements (German, English, French voices) and the spoken count-in numbers; `app_files.rs`: the announcement files window; `app_timeline.rs`: the song timeline in EDIT and the setlist lines; `theme.rs` has the suite colours; `open_files*.rs` are copies from Pulse.
 - One program for all processes: launcher and installers handle one program per app.
 - `scripts/setup.sh` and `scripts/ui.sh` are identical copies of the files in the other suite

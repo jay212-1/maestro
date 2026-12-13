@@ -7,13 +7,13 @@
 | b2 – Bluetooth-Prototyp, Sync Check | gebaut (0.3.0, 2026-12-08), Messung mit echten Handys offen: `B2-TEST.md` |
 | c – Timecode, Show Master | fertig (0.4.0, 2026-12-09), LTC nur mit künstlichem Signal geprüft |
 | d – Conductor Screen | gebaut (0.7.0, 2026-12-09), mit echtem zweitem Monitor noch nicht geprüft |
-| e – Handys | offen |
+| e – Handys | entfallen (1.0.0: kein Live-Click mehr) |
 | f – NDI, Blueprint | fertig (0.8.0, 2026-12-09), NDI mit einem echten Mischer/Monitor-Empfänger noch nicht geprüft |
 | g – Härtung, Release | offen |
 | 1.0-1 – Stems, Modell v2 | fertig (0.12.0, 2026-12-13) |
 | 1.0-2 – Export, Vorhören | fertig (0.13.0, 2026-12-13) |
 | 1.0-3 – Tempo-Erkennung | fertig (0.14.0, 2026-12-13) |
-| 1.0-4 – Live-Click raus | offen |
+| 1.0-4 – Live-Click raus | fertig (1.0.0, 2026-12-13) |
 
 ## a – geprüft auf macOS (Intel)
 

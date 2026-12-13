@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0
+
+Maestro makes click tracks now; it no longer plays the click live.
+
+- SHOW is monitoring: the timecode's state and time, the song the timecode is in with bar, beat,
+  tempo and cues, the next song. Previous and Next pick the entry the screens show while no song
+  runs (texts). The conductor screens (monitor and NDI) follow the timecode as before.
+- Removed: GO, STOP, PANIC and RESUME; the click on phones (web page, port 7480); remote control over
+  HTTP and OSC; Sync Check; "Wait 0.5 s after GO" and "When the timecode stops coming" (the screens
+  stop after the freewheel time).
+- The audio settings are now "Preview output": the device listening in the editor plays on (outputs
+  1 and 2). The setup's first step asks for it.
+- Space in EDIT listens to the song from the marker, Esc stops listening.
+- A song's timecode start is where its export file starts; Export can set it.
+
 ## 0.14.0
 
 - Detect tempo (Audio card): finds the beats, tempo changes, time signature (3/4 or 4/4) and bar 1

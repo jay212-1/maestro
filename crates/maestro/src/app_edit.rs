@@ -6,7 +6,7 @@ use crate::app_timeline::StripAct;
 use crate::say::{self, Voice};
 use crate::theme;
 use egui::{ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
-use mae_core::ipc::{AudioSettings, ToEngine};
+use mae_core::ipc::ToEngine;
 use mae_core::show::{ClickSound, Cue, Show, Song, Tempo, TempoMode, BPM, COLORS, MAX_BARS};
 use mae_core::tempo::Timeline;
 use std::time::{Duration, Instant};
@@ -60,11 +60,6 @@ fn title(s: &Song) -> &str {
             .filter(|l| !l.trim().is_empty())
             .unwrap_or("Text"),
     }
-}
-
-fn section(ui: &mut Ui, text: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(text).strong().color(theme::BRAND));
 }
 
 /// A titled card: one thing of the song.
@@ -402,10 +397,6 @@ impl App {
                         card(&mut c[0], "Click", |ui| click_settings(ui, song, &time));
                         card(&mut c[1], "Start", |ui| {
                             crate::app_sync::song_timecode(ui, song, rate, tc_edit);
-                            ui.checkbox(&mut song.lead, "Wait 0.5 s after GO")
-                                .on_hover_text(
-                                    "Gives wireless receivers time, so the first click is not lost",
-                                );
                         });
                     });
                     card(ui, "Tempo", |ui| tempo_table(ui, song, &mut self.taps));
@@ -547,7 +538,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Audio outputs")
+        egui::Window::new("Preview output")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -555,7 +546,10 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
-                ui.label("These settings belong to this computer, not to the show.");
+                ui.label(
+                    "Listening in the editor plays here. These settings belong to this \
+                     computer, not to the show.",
+                );
                 ui.add_space(6.0);
                 self.audio_settings(ui);
             });
@@ -587,16 +581,7 @@ impl App {
                 RichText::new(format!("{} Hz, {} outputs", a.rate, a.channels)).color(theme::MUTED),
             ),
         };
-        let known = match &s.device {
-            Some(n) => self.status.devices.iter().find(|d| d.name == *n),
-            None => None,
-        };
-        let most = known
-            .map_or(a.channels, |d| d.channels)
-            .max(highest(&s))
-            .clamp(2, 64) as u16;
-        outputs(ui, "Click", &mut s.click_out, &mut s.click_db, most);
-        outputs(ui, "Announcements", &mut s.say_out, &mut s.say_db, most);
+        ui.label(RichText::new("Song, click and cues on outputs 1 and 2").color(theme::MUTED));
         if s != before {
             self.send(ToEngine::Audio {
                 settings: s.clone(),
@@ -604,34 +589,6 @@ impl App {
         }
         self.audio = Some(s);
     }
-}
-
-fn highest(s: &AudioSettings) -> usize {
-    let all = s.click_out.iter().chain(&s.say_out);
-    all.map(|c| usize::from(*c) + 1).max().unwrap_or(2)
-}
-
-fn outputs(ui: &mut Ui, what: &str, outs: &mut Vec<u16>, db: &mut f32, most: u16) {
-    section(ui, what);
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(440.0);
-        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-        for c in 0..most {
-            let on = outs.contains(&c);
-            if ui.selectable_label(on, format!("{}", c + 1)).clicked() {
-                if on {
-                    outs.retain(|o| *o != c);
-                } else {
-                    outs.push(c);
-                    outs.sort_unstable();
-                }
-            }
-        }
-    });
-    if outs.is_empty() {
-        ui.colored_label(theme::WARN, "No output chosen: not audible");
-    }
-    ui.add(Slider::new(db, -40.0..=6.0).suffix(" dB").text("Level"));
 }
 
 fn show_settings(ui: &mut Ui, show: &mut Show) {
@@ -693,8 +650,8 @@ fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline, place: usize, shared
             )
             .labelled_by(n.id)
             .on_hover_text(
-                "Any number, e.g. 12 or 3a: shown in the setlist and used by remote control \
-             (start?song=12). Empty: its place in the setlist.",
+                "Any number, e.g. 12 or 3a: shown in the setlist and in the names of exported \
+             files. Empty: its place in the setlist.",
             );
             ui.add(
                 TextEdit::singleline(&mut song.title)
@@ -708,7 +665,7 @@ fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline, place: usize, shared
         ui.colored_label(
             theme::WARN,
             format!(
-                "No. {} is used twice: remote control can start only one of them.",
+                "No. {} is used twice: exported files of the two songs get the same number.",
                 song.number_at(place)
             ),
         );
@@ -724,8 +681,8 @@ fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline, place: usize, shared
     }
     facts.push(format!("{} cue(s)", song.cues.len()));
     facts.push(match song.tc_start {
-        Some(_) => "starts with the timecode".into(),
-        None => "starts with GO".into(),
+        Some(_) => "on the timecode".into(),
+        None => "not on the timecode".into(),
     });
     ui.label(RichText::new(facts.join("  ·  ")).color(theme::MUTED));
     ui.add_space(4.0);

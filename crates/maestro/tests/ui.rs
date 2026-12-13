@@ -105,12 +105,14 @@ fn a_new_show_is_set_up() {
     assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Audio));
     assert_eq!(h.state().doc.as_ref().unwrap().show.name, "Summer tour");
     shot(&mut h, "setup-audio");
-    // The setup hides EDIT: no File menu, and Space does not start a song.
+    // The setup hides EDIT: no File menu, and Space does not play anything.
     assert!(h.query_by_label("File").is_none());
     h.key_press(egui::Key::Space);
     settle(&mut h);
-    assert!(!sent(&mut h).iter().any(|m| matches!(m, ToEngine::Go)));
-    // An output for the announcements.
+    assert!(!sent(&mut h)
+        .iter()
+        .any(|m| matches!(m, ToEngine::Preview { .. })));
+    // The device listened on.
     h.get_by_label("Device").click();
     settle(&mut h);
     h.get_by_label("Test").click();
@@ -154,8 +156,10 @@ fn a_new_show_is_set_up() {
     h.get_by_label("File");
     // The windows of the setup do not stay open.
     assert!(h.state().audio.is_none());
-    assert!(h.query_by_label("Audio outputs").is_some());
-    assert!(h.query_by_label("Timecode and remote control").is_none());
+    assert!(h.query_by_label("Preview output").is_some());
+    assert!(h
+        .query_by_label("Screens go on by themselves for")
+        .is_none());
     // The show is remembered.
     assert!(h
         .state()
@@ -362,14 +366,16 @@ fn songs_are_edited_and_undone() {
     let s = d.show.song(h.state().edit.unwrap()).unwrap();
     assert_eq!((s.cues.len(), s.tempo.len()), (1, 2));
 
-    h.get_by_label("Audio outputs").click();
+    h.get_by_label("Preview output").click();
     settle(&mut h);
     shot(&mut h, "audio");
-    h.get_all_by_label("3").last().unwrap().click();
+    h.get_by_label("Device").click();
+    settle(&mut h);
+    h.get_by_label("Test").click();
     settle(&mut h);
     let said = sent(&mut h);
     assert!(
-        matches!(&said[..], [ToEngine::Audio { settings }] if settings.say_out == [0, 1, 2]),
+        matches!(&said[..], [ToEngine::Audio { settings }] if settings.device.as_deref() == Some("Test")),
         "{said:?}"
     );
 }
@@ -381,38 +387,29 @@ fn keys_run_the_show() {
     let mut h = harness();
     concert(&mut h, dir.path());
     sent(&mut h);
-    // Typing a title with a space does not start anything.
+    // Typing a title with a space does not play anything.
     h.get_by_label("Title").click();
     settle(&mut h);
     h.key_press(Key::Space);
     settle(&mut h);
     assert!(sent(&mut h).is_empty());
+    // Out of the field, Space listens to the song.
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    h.key_press(Key::Space);
+    settle(&mut h);
+    assert!(matches!(&sent(&mut h)[..], [ToEngine::Preview { song: 2, from, .. }] if *from == 0.0));
     h.get_by_label("SHOW").click();
     settle(&mut h);
     shot(&mut h, "ready");
+    // In SHOW nothing plays: the arrows pick what the screens show.
     for k in [Key::ArrowDown, Key::ArrowUp, Key::Space, Key::Escape] {
         h.key_press(k);
         settle(&mut h);
     }
-    h.key_press(Key::Tab);
-    settle(&mut h);
-    h.key_press(Key::Space);
-    settle(&mut h);
-    assert_eq!(
-        sent(&mut h),
-        [
-            ToEngine::Next,
-            ToEngine::Previous,
-            ToEngine::Go,
-            ToEngine::Stop,
-            ToEngine::Go
-        ]
-    );
-    h.get_by_label("GO").click();
-    settle(&mut h);
-    h.get_by_label("STOP").click();
-    settle(&mut h);
-    assert_eq!(sent(&mut h), [ToEngine::Go, ToEngine::Stop]);
+    assert_eq!(sent(&mut h), [ToEngine::Next, ToEngine::Previous]);
+    assert!(h.query_by_label("GO").is_none() && h.query_by_label("STOP").is_none());
+    h.get_by_label("TIMECODE IS OFF");
 
     let s = &mut h.state_mut().status;
     s.selected = Some(3);
@@ -432,10 +429,6 @@ fn keys_run_the_show() {
     });
     settle(&mut h);
     shot(&mut h, "playing");
-    h.state_mut().status.audio.device.clear();
-    h.state_mut().status.audio.error = Some("\"Test\" is not connected".into());
-    settle(&mut h);
-    shot(&mut h, "no-sound");
 }
 
 #[test]
@@ -464,34 +457,7 @@ fn a_playing_song_keeps_its_show_open() {
 }
 
 #[test]
-fn phones_and_sync_check() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    let p = &mut h.state_mut().status.phones;
-    p.urls = vec!["http://192.168.1.20:7480".into()];
-    for (name, audio, connections) in [("Eva", "running", 1), ("Tom", "suspended", 1), ("", "", 0)]
-    {
-        p.list.push(mae_core::ipc::Phone {
-            name: name.into(),
-            connections,
-            headphones: "Bluetooth 1".into(),
-            delay_ms: 185.0,
-            sync_ms: Some(1.3),
-            audio: audio.into(),
-            missed: 0,
-        });
-    }
-    h.get_by_label("Phones").click();
-    settle(&mut h);
-    h.get_by_label("ready");
-    h.get_by_label("no sound");
-    h.get_by_label("gone");
-    shot(&mut h, "phones");
-}
-
-#[test]
-fn timecode_start_settings_and_panic() {
+fn timecode_start_and_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness_sized(1280.0, 1100.0);
     concert(&mut h, dir.path());
@@ -506,7 +472,6 @@ fn timecode_start_settings_and_panic() {
         s.tc_start.map(|t| t.to_string()),
         Some("01:02:03:04".into())
     );
-    assert!(h.query_by_label("When the timecode stops coming").is_some());
     h.get_by_label("Timecode").click();
     settle(&mut h);
     h.get_by_label("MTC (network)").click();
@@ -517,19 +482,12 @@ fn timecode_start_settings_and_panic() {
         matches!(&said[..], [.., ToEngine::Sync { settings }] if settings.source == mae_core::ipc::TcSource::Mtc),
         "{said:?}"
     );
+    h.state_mut().status.sync.source = mae_core::ipc::TcSource::Mtc;
+    h.state_mut().status.tc.state = "locked".into();
+    h.state_mut().status.tc.timecode = "01:02:03:04".into();
     h.get_by_label("SHOW").click();
     settle(&mut h);
-    assert!(h.query_by_label("PANIC").is_none(), "only with timecode");
-    h.state_mut().status.sync.source = mae_core::ipc::TcSource::Mtc;
-    settle(&mut h);
-    h.get_by_label("PANIC").click();
-    settle(&mut h);
-    assert!(sent(&mut h).contains(&ToEngine::Panic));
-    h.state_mut().status.tc.held = true;
-    settle(&mut h);
-    h.get_by_label("RESUME").click();
-    settle(&mut h);
-    assert!(sent(&mut h).contains(&ToEngine::Resume));
+    h.get_by_label_contains("TC 01:02:03:04");
 }
 
 /// The conductor screen at a few moments, wide and 4:3, and a text.

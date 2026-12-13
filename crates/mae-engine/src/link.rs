@@ -35,8 +35,6 @@ struct Inner {
     /// Sent again after every (re)connection.
     open: Option<ToEngine>,
     load: Option<ToEngine>,
-    /// STOP was pressed without a connection: a new engine must not go on.
-    stop: bool,
     status: Status,
     /// When it came.
     received: Instant,
@@ -83,7 +81,6 @@ impl Link {
                 out: None,
                 open: None,
                 load: None,
-                stop: false,
                 status: Status::default(),
                 received: Instant::now(),
             }),
@@ -117,9 +114,6 @@ impl Link {
 
     pub fn send(&self, m: ToEngine) {
         let mut i = self.shared.lock();
-        if i.out.is_none() && m == ToEngine::Stop {
-            i.stop = true;
-        }
         if let Some(s) = &i.out {
             if let Err(e) = send(s, &m) {
                 // Half a message may be out: start over.
@@ -262,9 +256,6 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
                 }
                 pid = Some(p);
                 let mut i = shared.lock();
-                if std::mem::take(&mut i.stop) {
-                    let _ = send(&s, &ToEngine::Stop);
-                }
                 for m in [&i.open, &i.load].into_iter().flatten() {
                     let _ = send(&s, m);
                 }

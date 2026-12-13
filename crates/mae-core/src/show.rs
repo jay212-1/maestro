@@ -108,13 +108,11 @@ pub struct Song {
     pub spoken_count: bool,
     /// Clicks per beat.
     pub subdivision: u32,
-    /// Half a second between GO and the first click.
-    pub lead: bool,
     pub tempo: Vec<Tempo>,
     pub cues: Vec<Cue>,
-    /// Where its first click is on the timecode; none: started by GO.
+    /// Where its export file starts (the first click of the count-in, or
+    /// the audio if earlier) on the timecode; none: not on the timecode.
     pub tc_start: Option<Timecode>,
-    pub on_loss: OnLoss,
     pub kind: Kind,
     /// For [`Kind::Text`]: what the conductor screen shows.
     pub text: String,
@@ -178,16 +176,6 @@ impl Default for Stem {
     }
 }
 
-/// What happens when the timecode stays away during the song.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum OnLoss {
-    #[default]
-    Stop,
-    /// Play on to its end.
-    Run,
-}
-
 impl Default for Song {
     fn default() -> Self {
         Song {
@@ -199,11 +187,9 @@ impl Default for Song {
             count_in: 1,
             spoken_count: false,
             subdivision: 1,
-            lead: true,
             tempo: vec![Tempo::default()],
             cues: Vec::new(),
             tc_start: None,
-            on_loss: OnLoss::Stop,
             kind: Kind::Song,
             text: String::new(),
             stems: Vec::new(),

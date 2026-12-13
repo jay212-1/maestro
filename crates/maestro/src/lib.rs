@@ -7,7 +7,6 @@ mod app_edit;
 mod app_export;
 mod app_files;
 pub mod app_import;
-mod app_phones;
 pub mod app_screen;
 pub mod app_setup;
 mod app_show;

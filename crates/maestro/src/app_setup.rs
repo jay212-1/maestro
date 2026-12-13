@@ -19,7 +19,7 @@ pub enum Step {
 }
 
 const STEPS: [(Step, &str); 4] = [
-    (Step::Audio, "Audio"),
+    (Step::Audio, "Preview"),
     (Step::Screen, "Screen"),
     (Step::Timecode, "Timecode"),
     (Step::Ready, "Ready"),
@@ -100,10 +100,11 @@ impl App {
                 ui.add_space(18.0);
                 let (title, about) = match step {
                     Step::Audio => (
-                        "Where do click and announcements go?",
-                        "Choose the audio interface and its outputs: the click usually to the \
-                         in-ear mix, the announcements too or to another output. These settings \
-                         belong to this computer and are used for every show.",
+                        "Where do you listen while editing?",
+                        "Choose the audio interface for listening to songs with their click in \
+                         the editor (outputs 1 and 2). In the show Maestro plays nothing: \
+                         Show Master plays the exported click tracks. These settings belong to \
+                         this computer and are used for every show.",
                     ),
                     Step::Screen => (
                         "Is there a conductor screen?",
@@ -112,15 +113,15 @@ impl App {
                          no screen.",
                     ),
                     Step::Timecode => (
-                        "Does the show follow timecode?",
-                        "Songs can start on timecode from Show Master or the desk: MTC over the \
-                         network or LTC on an audio input. Leave it Off to start the songs with \
-                         GO. Here Show Master can also start songs by remote control.",
+                        "Where does the timecode come from?",
+                        "The conductor screens follow the timecode from Show Master or the desk: \
+                         MTC over the network or LTC on an audio input. Without timecode the \
+                         screens wait.",
                     ),
                     Step::Ready => (
                         "Ready",
                         "This is how Maestro is set up on this computer. Everything can be \
-                         changed later with the buttons Audio outputs, Screen and Timecode.",
+                         changed later with the buttons Preview output, Screen and Timecode.",
                     ),
                 };
                 ui.label(RichText::new(title).size(24.0).strong().color(theme::TEXT));
@@ -146,14 +147,6 @@ impl App {
 
     fn setup_summary(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = &self.doc else { return };
-        let outs = |o: &[u16]| match o {
-            [] => "none – not audible".to_string(),
-            o => o
-                .iter()
-                .map(|c| (c + 1).to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
         let a = self.audio.as_ref().unwrap_or(&self.status.settings);
         let device = match (&a.device, self.silent()) {
             (_, Some(e)) => format!("No sound: {e}"),
@@ -172,7 +165,7 @@ impl App {
         });
         let s = self.sync.as_ref().map_or(&self.status.sync, |w| &w.s);
         let tc = match s.source {
-            TcSource::Off => "Off – songs start with GO".to_string(),
+            TcSource::Off => "Off – the screens wait".to_string(),
             TcSource::Mtc => format!("MTC over the network, session \"{}\"", s.rtp_name),
             TcSource::Ltc => format!(
                 "LTC on {} input {}",
@@ -180,7 +173,6 @@ impl App {
                 s.ltc_channel + 1
             ),
         };
-        let remote = if s.remote { "On (HTTP and OSC)" } else { "Off" };
         let songs = doc.show.songs.len();
         let setlist = match songs {
             0 => "Empty – add songs in EDIT".to_string(),
@@ -195,13 +187,10 @@ impl App {
                 for (k, v) in [
                     ("Show file", file),
                     ("Setlist", setlist),
-                    ("Audio interface", device),
-                    ("Click on outputs", outs(&a.click_out)),
-                    ("Announcements on", outs(&a.say_out)),
+                    ("Listening on", device),
                     ("Conductor screen", screen),
                     ("NDI", ndi),
                     ("Timecode", tc),
-                    ("Remote control", remote.to_string()),
                 ] {
                     ui.label(RichText::new(k).color(theme::MUTED));
                     ui.label(RichText::new(v).strong());

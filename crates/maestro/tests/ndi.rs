@@ -1,5 +1,5 @@
 //! The NDI process as it really runs: started by the engine, all sizes,
-//! killed while a song plays: the click goes on, NDI comes back.
+//! killed while a song plays: the song's time goes on, NDI comes back.
 //! Without the NDI runtime (`MAESTRO_NDI_FAKE`): the pictures are drawn, not sent.
 #![allow(clippy::unwrap_used, clippy::panic)]
 #![cfg(unix)]
@@ -49,9 +49,18 @@ struct Running {
     r: BufReader<TcpStream>,
 }
 
-/// An engine that runs the real NDI process; `fake`: without the NDI runtime.
-fn start(fake: bool) -> Running {
+/// An engine that runs the real NDI process; `fake`: without the NDI runtime;
+/// `playing`: song 1 is playing (as after a crash of the engine).
+fn start(fake: bool, playing: bool) -> Running {
     let dir = tempfile::tempdir().unwrap();
+    if playing {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let resume = format!(r#"{{"song":1,"start_ms":{},"saved_ms":{}}}"#, now, now);
+        std::fs::write(dir.path().join("resume.json"), resume).unwrap();
+    }
     let path = dir.path().to_path_buf();
     let (pids, started) = mpsc::channel::<u32>();
     let engine = std::thread::spawn(move || {
@@ -96,20 +105,19 @@ fn start(fake: bool) -> Running {
 }
 
 #[test]
-fn ndi_crashes_do_not_touch_the_click() {
+fn ndi_crashes_do_not_touch_the_song() {
     let Running {
         dir,
         engine,
         started,
         mut w,
         mut r,
-    } = start(true);
+    } = start(true, true);
     let song = Song {
         id: 1,
         title: "Long".into(),
         bars: 400,
         count_in: 0,
-        lead: false,
         ..Song::default()
     };
     let show = Show {
@@ -150,8 +158,7 @@ fn ndi_crashes_do_not_touch_the_click() {
     let first = started.try_iter().collect::<Vec<_>>();
     assert_eq!(first.len(), 1, "one process for all sizes");
 
-    // A song plays; NDI is killed twice. The click's time keeps up with the wall clock.
-    send(&mut w, &ToEngine::Go);
+    // A song plays; NDI is killed twice. The song's time keeps up with the wall clock.
     wait(&mut r, 5, "playing", |s| {
         s.playing.as_ref().is_some_and(|p| p.secs > 0.5)
     });
@@ -186,10 +193,10 @@ fn ndi_crashes_do_not_touch_the_click() {
     }
     assert!(pid != 0 && killed == 2, "NDI started again");
     eprintln!(
-        "click: worst step against the wall clock {:.1} ms",
+        "song: worst step against the wall clock {:.1} ms",
         worst * 1000.0
     );
-    assert!(worst < 0.05, "the click stumbled: {worst}");
+    assert!(worst < 0.05, "the song's time stumbled: {worst}");
     let s = wait(&mut r, 10, "NDI back", |s| {
         s.ndi.running && s.ndi.report.fps > 20.0
     });
@@ -389,7 +396,7 @@ fn every_size_arrives_over_ndi() {
         mut w,
         mut r,
         ..
-    } = start(false);
+    } = start(false, false);
     eprintln!("config: {}", dir.keep().display());
     let text = Song {
         id: 1,
