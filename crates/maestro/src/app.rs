@@ -594,9 +594,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Maestro")
-                    .strong()
                     .color(theme::BRAND)
-                    .size(16.0),
+                    .size(crate::ui_kit::ts::TITLE),
             );
             ui.separator();
             let editable = self.mode == Mode::Edit;
@@ -604,14 +603,14 @@ impl App {
                 ui.menu_button("File", |ui| self.file_menu(ui));
             });
             if let Some(d) = &self.doc {
-                ui.label(RichText::new(&d.show.name).strong().size(15.0));
+                ui.label(RichText::new(&d.show.name).color(crate::ui_kit::c::TEXT_STRONG));
             }
             ui.add_space(16.0);
             for (m, label, hint) in [
-                (Mode::Edit, "EDIT", "Prepare the show"),
+                (Mode::Edit, "Edit", "Prepare the show"),
                 (
                     Mode::Show,
-                    "SHOW",
+                    "Show",
                     "During the show: nothing can be changed",
                 ),
             ] {
@@ -620,7 +619,7 @@ impl App {
                     true => (theme::ON_BRAND, theme::BRAND),
                     false => (theme::MUTED, theme::CARD),
                 };
-                let b = egui::Button::new(RichText::new(label).strong().color(ink)).fill(fill);
+                let b = egui::Button::new(RichText::new(label).color(ink)).fill(fill);
                 if ui.add(b.selected(on)).on_hover_text(hint).clicked() && !on {
                     match m {
                         // Never lock a show whose last edits are not on disk.
@@ -717,14 +716,12 @@ impl App {
         ui.horizontal(|ui| {
             if let Some(l) = &self.link {
                 let (text, color) = match l.state() {
-                    EngineState::Running { .. } => ("Engine running", theme::OK),
-                    EngineState::Starting => ("Engine starting", theme::WARN),
-                    EngineState::Silent => ("Engine not responding", theme::ERROR),
-                    EngineState::Busy => ("Maestro is already open", theme::WARN),
+                    EngineState::Running { .. } => ("Engine running", crate::ui_kit::Status::Ok),
+                    EngineState::Starting => ("Engine starting", crate::ui_kit::Status::Warn),
+                    EngineState::Silent => ("Engine not responding", crate::ui_kit::Status::Error),
+                    EngineState::Busy => ("Maestro is already open", crate::ui_kit::Status::Warn),
                 };
-                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, color);
-                ui.label(RichText::new(text).small().color(color));
+                crate::ui_kit::status(ui, color, text, crate::ui_kit::ts::META);
                 let n = l.restarts();
                 if n > 0 {
                     ui.label(

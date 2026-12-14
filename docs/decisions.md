@@ -69,3 +69,4 @@
 - 2026-12-13: Previous/Next bleiben im SHOW-Modus: sie wählen den Eintrag (z. B. einen Text), den die Screens zeigen, solange kein Song läuft.
 - 2026-12-13: Release 1.0.0 auf Jans Wort („Das wird der Release 1.0.0“): Härtung und Anleitung gehen noch in 1.0.0 ein (kein 1.0.1 vor dem ersten Release dieser Version). Dauertest 60 min statt 8 h; das 8-h-Ziel bleibt in FORTSCHRITT offen.
 - 2026-12-13: Dauertest misst wie das Fenster: geschätzter Songstart = frühester der letzten 20 Statusmeldungen; Ziel: bewegt sich um weniger als ein halbes Bild (8 ms). Einzelne Statusmeldungen kommen bis ~190 ms verspätet an – das Fenster sieht das nicht, weil es die Zeit selbst weiterrechnet.
+- 2026-12-14: Maestro nutzt das gemeinsame Design-System der Suite (`ui_kit.rs`, identische Kopie in jeder App); EDIT-Karten werden Abschnitte mit neutraler Überschrift; SHOW-Ansicht und Conductor-Screen bleiben im Layout unverändert.

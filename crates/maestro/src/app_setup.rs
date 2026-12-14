@@ -4,9 +4,7 @@
 
 use crate::app::App;
 use crate::theme;
-use egui::{
-    pos2, Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Stroke, Vec2,
-};
+use egui::{pos2, Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Stroke, Vec2};
 use mae_core::ipc::TcSource;
 
 /// The steps of the setup, in order.
@@ -75,9 +73,9 @@ impl App {
         );
         let ui = &mut child;
         Frame::new()
-            .fill(Color32::from_rgba_premultiplied(18, 20, 25, 246))
+            .fill(crate::ui_kit::c::BG1)
             .stroke(Stroke::new(1.0, theme::LINE))
-            .corner_radius(CornerRadius::same(16))
+            .corner_radius(CornerRadius::same(crate::ui_kit::r::L))
             .inner_margin(Margin::symmetric(32, 26))
             .show(ui, |ui| {
                 ui.set_min_size(card.size() - Vec2::new(64.0, 52.0));
@@ -88,12 +86,15 @@ impl App {
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("SETUP")
-                            .size(11.5)
-                            .strong()
+                        RichText::new("Setup")
+                            .size(crate::ui_kit::ts::META)
                             .color(theme::BRAND),
                     );
-                    ui.label(RichText::new(&name).size(11.5).strong().color(theme::MUTED));
+                    ui.label(
+                        RichText::new(&name)
+                            .size(crate::ui_kit::ts::META)
+                            .color(theme::MUTED),
+                    );
                 });
                 ui.add_space(10.0);
                 steps_bar(ui, step);
@@ -124,7 +125,11 @@ impl App {
                          changed later with the buttons Preview output, Screen and Timecode.",
                     ),
                 };
-                ui.label(RichText::new(title).size(24.0).strong().color(theme::TEXT));
+                ui.label(
+                    RichText::new(title)
+                        .size(crate::ui_kit::ts::HEADING)
+                        .color(crate::ui_kit::c::TEXT_STRONG),
+                );
                 ui.add_space(4.0);
                 ui.label(RichText::new(about).color(theme::MUTED));
                 ui.add_space(12.0);
@@ -201,14 +206,16 @@ impl App {
 
     fn setup_footer(&mut self, ui: &mut egui::Ui, step: Step) {
         let big = |text: &str, primary: bool| {
-            let b = egui::Button::new(RichText::new(text.to_string()).size(15.0).strong().color(
-                if primary {
-                    theme::ON_BRAND
-                } else {
-                    theme::TEXT
-                },
-            ))
-            .corner_radius(8)
+            let b = egui::Button::new(
+                RichText::new(text.to_string())
+                    .size(crate::ui_kit::ts::BODY)
+                    .color(if primary {
+                        theme::ON_BRAND
+                    } else {
+                        theme::TEXT
+                    }),
+            )
+            .corner_radius(crate::ui_kit::r::M)
             .min_size(Vec2::new(130.0, 38.0));
             if primary {
                 b.fill(theme::BRAND)

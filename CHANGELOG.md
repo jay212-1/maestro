@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+- Calmer window on the Showtime Suite's shared design tokens (`ui_kit.rs`, the same file in every suite
+  app): one set of surfaces, text greys and status colours with WCAG AA contrast, 4/8 px spacing, five
+  text sizes, small radii. Nothing under 12 px any more.
+- EDIT: a song's parts are sections with a neutral heading and a line instead of orange-titled cards.
+- Modes read `Edit` and `Show`; "Setlist", "Recent shows" and "Setup" are written normally.
+- The timecode line under EDIT has a status mark and normal text; only the timecode digits stay
+  monospace. The engine state in the status bar has a mark and a word, not only a coloured dot.
+- The SHOW view and the conductor screen (window and NDI) keep their layout.
+- The window opens where it was closed, at its last size (not on a monitor that is gone).
+- With the keyboard (Tab) the focused control gets a visible ring; animations follow the system's
+  "reduce motion".
+- New UI test: start page, setup, EDIT and SHOW at the minimum size, 1280×720, 1920×1080 and 2560×1440,
+  each at 100, 150 and 200 % scaling – nothing cut off at the sides, no texts on each other.
+
 ## 1.0.0
 
 Maestro makes click tracks now; it no longer plays the click live. Since 0.11.0 (the last release):

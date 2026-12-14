@@ -226,7 +226,8 @@ fn edits_are_saved_and_show_mode_locks() {
     assert_eq!(mae_core::file::load(&path).unwrap().notes, "Doors at seven");
     shot(&mut h, "edit");
 
-    h.get_by_label("SHOW").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
+        .click();
     settle(&mut h);
     assert_eq!(h.state().mode, Mode::Show);
     assert!(h
@@ -235,14 +236,16 @@ fn edits_are_saved_and_show_mode_locks() {
     assert_eq!(h.state().doc.as_ref().unwrap().show.notes, "Doors at seven");
 
     // Leaving asks first.
-    h.get_by_label("EDIT").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
     settle(&mut h);
     assert_eq!(h.state().mode, Mode::Show);
     shot(&mut h, "leave-show");
     h.get_by_label("Stay in show mode").click();
     settle(&mut h);
     assert_eq!(h.state().mode, Mode::Show);
-    h.get_by_label("EDIT").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
     settle(&mut h);
     h.get_by_label("Leave show mode").click();
     settle(&mut h);
@@ -399,7 +402,8 @@ fn keys_run_the_show() {
     h.key_press(Key::Space);
     settle(&mut h);
     assert!(matches!(&sent(&mut h)[..], [ToEngine::Preview { song: 2, from, .. }] if *from == 0.0));
-    h.get_by_label("SHOW").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
+        .click();
     settle(&mut h);
     shot(&mut h, "ready");
     // In SHOW nothing plays: the arrows pick what the screens show.
@@ -485,7 +489,8 @@ fn timecode_start_and_settings() {
     h.state_mut().status.sync.source = mae_core::ipc::TcSource::Mtc;
     h.state_mut().status.tc.state = "locked".into();
     h.state_mut().status.tc.timecode = "01:02:03:04".into();
-    h.get_by_label("SHOW").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
+        .click();
     settle(&mut h);
     h.get_by_label_contains("TC 01:02:03:04");
 }
@@ -600,12 +605,14 @@ fn conductor_switches_texts_and_monitor() {
     assert_eq!(names[2], (true, "Thank you!".to_string()));
     let id = doc.show.songs[2].id;
     // Selected in SHOW mode: on the screen.
-    h.get_by_label("SHOW").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
+        .click();
     h.state_mut().status.selected = Some(id);
     settle(&mut h);
     shot(&mut h, "show-text");
     assert!(h.query_by_label("Thank you!").is_some());
-    h.get_by_label("EDIT").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
     settle(&mut h);
     h.get_by_label("Leave show mode").click();
     settle(&mut h);
@@ -1044,4 +1051,97 @@ fn click_tracks_are_exported() {
     assert!(starts[1] > starts[0] && starts[2] > starts[1], "{starts:?}");
     let summary = std::fs::read_to_string(out.join("Export summary.txt")).unwrap();
     assert!(summary.contains(&format!("TC {}", starts[2])), "{summary}");
+}
+
+/// What the screen reader sees: text, its rectangle in points, whether it is a label.
+fn drawn(h: &Harness<'static, App>, scale: f32) -> Vec<(String, egui::Rect, bool)> {
+    use egui_kittest::kittest::NodeT;
+    let mut out = Vec::new();
+    for node in h.root().children_recursive() {
+        let n = node.accesskit_node();
+        let Some(b) = n.bounding_box() else { continue };
+        let text = n
+            .label()
+            .or_else(|| n.value())
+            .unwrap_or_default()
+            .to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(b.x0 as f32 / scale, b.y0 as f32 / scale),
+            egui::pos2(b.x1 as f32 / scale, b.y1 as f32 / scale),
+        );
+        out.push((text, rect, format!("{:?}", n.role()) == "Label"));
+    }
+    out
+}
+
+/// Start page, setup, EDIT and SHOW at the minimum size, 1280×720, 1920×1080 and 2560×1440,
+/// each at 100, 150 and 200 % display scaling: nothing cut off at the sides, no texts on each other.
+#[test]
+fn every_size_and_scaling_fits() {
+    config();
+    let mut problems = Vec::new();
+    for (w, h) in [
+        (maestro::MIN_SIZE[0], maestro::MIN_SIZE[1]),
+        (1280.0, 720.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+    ] {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let size = [
+                (w / scale).max(maestro::MIN_SIZE[0]),
+                (h / scale).max(maestro::MIN_SIZE[1]),
+            ];
+            let mut app = App::new(&egui::Context::default(), None, false);
+            app.dialogs = false;
+            let mut b = Harness::builder()
+                .with_size(egui::vec2(size[0], size[1]))
+                .with_pixels_per_point(scale);
+            if std::env::var_os("MAESTRO_SHOTS").is_some() {
+                b = b.wgpu();
+            }
+            let mut harness = b.build_ui_state(
+                |ui, app: &mut App| {
+                    maestro::theme::apply(ui.ctx());
+                    app.logic(ui.ctx());
+                    app.ui_root(ui);
+                },
+                app,
+            );
+            settle(&mut harness);
+            let window = harness.ctx.content_rect();
+            let name = format!("size-{}x{}@{scale}", size[0] as u32, size[1] as u32);
+            let mut check = |h: &mut Harness<'static, App>, page: &str| {
+                let items = drawn(h, scale);
+                assert!(items.len() > 5, "{page}: only {} texts seen", items.len());
+                for p in maestro::ui_kit::layout_problems(window, &items) {
+                    problems.push(format!("{name} {page}: {p}"));
+                }
+                shot(h, &format!("{name}-{page}"));
+            };
+            check(&mut harness, "start");
+            let dir = tempfile::tempdir().unwrap();
+            harness.state_mut().create(&dir.path().join("Tour"));
+            settle(&mut harness);
+            check(&mut harness, "edit");
+            for step in [
+                maestro::app_setup::Step::Audio,
+                maestro::app_setup::Step::Timecode,
+            ] {
+                harness.state_mut().setup = Some(step);
+                settle(&mut harness);
+                check(&mut harness, &format!("setup-{step:?}").to_lowercase());
+            }
+            harness.state_mut().setup = None;
+            settle(&mut harness);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Show")
+                .click();
+            settle(&mut harness);
+            check(&mut harness, "show");
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

@@ -114,9 +114,9 @@ Klicke **Export** in der oberen Leiste.
   startet. Beim Setlist-Export setzt Maestro das selbst. Bei Einzeldateien trägst du ein, auf welchem
   Timecode Show Master die Datei startet.
 
-## 6. SHOW-Modus
+## 6. Show-Modus
 
-**SHOW** speichert und sperrt die Show. Der Modus zeigt:
+**Show** speichert und sperrt die Show. Der Modus zeigt:
 
 - Timecode-Zustand und -Zeit (unten)
 - den Song, in dem der Timecode gerade steht, mit Takt, Schlag, Tempo und Cues

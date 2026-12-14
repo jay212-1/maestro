@@ -97,7 +97,7 @@ impl App {
     }
 
     pub(crate) fn setlist_show(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("SETLIST").small().color(theme::MUTED));
+        ui.label(RichText::new("Setlist").small().color(theme::MUTED));
         let playing = self.status.playing.as_ref().map(|p| p.song);
         let selected = self.status.selected;
         let mut pick = None;
@@ -172,14 +172,35 @@ impl App {
                 ui.add_space(16.0);
             }
             let (text, color) = self.tc_text();
-            let size = if big { 22.0 } else { 13.0 };
-            ui.label(
-                RichText::new(text)
-                    .size(size)
-                    .strong()
-                    .color(color)
-                    .monospace(),
-            );
+            if big {
+                ui.label(
+                    RichText::new(text)
+                        .size(22.0)
+                        .strong()
+                        .color(color)
+                        .monospace(),
+                );
+            } else {
+                // EDIT: a status mark, the words as text, only the timecode digits monospace.
+                let s = match color {
+                    c if c == theme::OK => crate::ui_kit::Status::Ok,
+                    c if c == theme::WARN => crate::ui_kit::Status::Warn,
+                    c if c == theme::ERROR => crate::ui_kit::Status::Error,
+                    _ => crate::ui_kit::Status::Off,
+                };
+                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                crate::ui_kit::status_mark(ui.painter(), r, s);
+                match text.strip_prefix("TC ") {
+                    Some(rest) => {
+                        let (tc, state) = rest.split_once("   ").unwrap_or((rest, ""));
+                        ui.label(RichText::new(tc).monospace().color(color));
+                        ui.label(RichText::new(state).color(color));
+                    }
+                    None => {
+                        ui.label(RichText::new(text).color(color));
+                    }
+                }
+            }
             let playing = match &self.status.playing {
                 Some(p) if p.beat == 0 => format!("{}  …", p.title),
                 Some(p) => format!(
@@ -194,7 +215,11 @@ impl App {
                 None => String::new(),
             };
             ui.add_space(16.0);
-            ui.label(RichText::new(playing).size(size).color(theme::MUTED));
+            ui.label(
+                RichText::new(playing)
+                    .size(if big { 22.0 } else { 14.0 })
+                    .color(theme::MUTED),
+            );
         });
     }
 

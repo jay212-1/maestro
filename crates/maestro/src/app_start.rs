@@ -267,15 +267,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_width(width);
             ui.label(
-                RichText::new("RECENT SHOWS")
-                    .size(11.5)
+                RichText::new("Recent shows")
+                    .size(12.0)
                     .strong()
                     .color(MUTED),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Clear list").size(11.5).color(MUTED))
+                        egui::Button::new(RichText::new("Clear list").size(12.0).color(MUTED))
                             .frame(false),
                     )
                     .clicked()

@@ -64,18 +64,10 @@ fn title(s: &Song) -> &str {
 
 /// A titled card: one thing of the song.
 fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(10.0);
-    egui::Frame::new()
-        .fill(theme::CARD)
-        .corner_radius(8)
-        .inner_margin(12)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).strong().color(theme::BRAND));
-            ui.add_space(6.0);
-            add(ui)
-        })
-        .inner
+    ui.add_space(crate::ui_kit::sp::L);
+    crate::ui_kit::section(ui, title);
+    ui.add_space(crate::ui_kit::sp::XS);
+    add(ui)
 }
 
 pub(crate) fn color(name: &str) -> egui::Color32 {
@@ -109,7 +101,11 @@ fn setlist_row(
         (false, false) => egui::Color32::TRANSPARENT,
     };
     let p = ui.painter_at(rect);
-    p.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 5, fill);
+    p.rect_filled(
+        rect.shrink2(egui::vec2(0.0, 1.0)),
+        crate::ui_kit::r::M,
+        fill,
+    );
     let ink = match (playing, s.is_text()) {
         (true, _) => theme::OK,
         (false, true) => theme::MUTED,
@@ -136,7 +132,7 @@ fn setlist_row(
         egui::pos2(x + 18.0, rect.top() + 30.0),
         egui::Align2::LEFT_CENTER,
         sub,
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(12.0),
         if on { theme::TEXT } else { theme::MUTED },
     );
     r
@@ -156,7 +152,7 @@ impl App {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("SETLIST").small().color(theme::MUTED));
+            ui.label(RichText::new("Setlist").small().color(theme::MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Add song").clicked() {
                     let id = before.next_id();

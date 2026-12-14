@@ -147,7 +147,11 @@ impl App {
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
                 let show = &mut doc.show;
-                ui.label(RichText::new("Channels").strong().color(theme::BRAND));
+                ui.label(
+                    RichText::new("Channels")
+                        .size(crate::ui_kit::ts::TITLE)
+                        .color(crate::ui_kit::c::TEXT_STRONG),
+                );
                 let e = &mut show.export;
                 let mut gone = None;
                 let mut up = None;
@@ -214,7 +218,11 @@ impl App {
                 });
 
                 ui.add_space(10.0);
-                ui.label(RichText::new("Files").strong().color(theme::BRAND));
+                ui.label(
+                    RichText::new("Files")
+                        .size(crate::ui_kit::ts::TITLE)
+                        .color(crate::ui_kit::c::TEXT_STRONG),
+                );
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut e.format, Format::Wav, "WAV");
                     ui.selectable_value(&mut e.format, Format::Mp3, "MP3");
@@ -278,7 +286,11 @@ impl App {
                 }
 
                 ui.add_space(10.0);
-                ui.label(RichText::new("Songs").strong().color(theme::BRAND));
+                ui.label(
+                    RichText::new("Songs")
+                        .size(crate::ui_kit::ts::TITLE)
+                        .color(crate::ui_kit::c::TEXT_STRONG),
+                );
                 ui.horizontal_wrapped(|ui| {
                     for (i, s) in show.songs.iter().enumerate().filter(|(_, s)| !s.is_text()) {
                         let mut on = !w.left_out.contains(&s.id);

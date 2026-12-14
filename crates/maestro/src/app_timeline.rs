@@ -115,7 +115,7 @@ pub(crate) fn strip(
     };
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), sense);
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(6), theme::BG);
+    p.rect_filled(rect, CornerRadius::same(crate::ui_kit::r::M), theme::BG);
     let inner = rect.shrink2(Vec2::new(10.0, 8.0));
     let audio_end = waves
         .iter()
@@ -237,7 +237,7 @@ pub(crate) fn strip(
                 Pos2::new(bx + 3.0, ruler + 1.0),
                 Align2::LEFT_TOP,
                 b.bar.to_string(),
-                FontId::proportional(11.0),
+                FontId::proportional(12.0),
                 theme::MUTED,
             );
         }
@@ -247,7 +247,7 @@ pub(crate) fn strip(
             Pos2::new(inner.right(), ruler + 14.0),
             Align2::RIGHT_TOP,
             "until stopped",
-            FontId::proportional(11.0),
+            FontId::proportional(12.0),
             theme::MUTED,
         );
     }
@@ -334,7 +334,7 @@ pub(crate) fn strip(
                 Align2::CENTER_CENTER
             },
             mmss(t),
-            FontId::proportional(10.0),
+            FontId::proportional(12.0),
             theme::MUTED,
         );
         t += ts;
@@ -344,7 +344,7 @@ pub(crate) fn strip(
             Pos2::new(inner.right(), axis),
             Align2::RIGHT_CENTER,
             mmss(end),
-            FontId::proportional(10.0),
+            FontId::proportional(12.0),
             theme::TEXT,
         );
     }
