@@ -20,6 +20,7 @@ mod open_files;
 mod platform;
 mod say;
 pub mod settings;
+pub mod suite_status;
 pub mod theme;
 pub mod ui_kit;
 
@@ -91,6 +92,7 @@ pub fn run(open: Option<PathBuf>, show_mode: bool) -> eframe::Result {
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
+    suite_status::start("Maestro", env!("CARGO_PKG_VERSION"));
     eframe::run_native(
         "Maestro",
         eframe::NativeOptions {

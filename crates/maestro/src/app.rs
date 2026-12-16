@@ -109,6 +109,7 @@ pub struct App {
     ask: Option<Ask>,
     /// The person confirmed closing the window.
     closing: bool,
+    told_pulse: Option<Instant>,
     notice: Option<(String, Color32, Instant)>,
 }
 
@@ -160,6 +161,7 @@ impl App {
             dialogs: true,
             ask: None,
             closing: false,
+            told_pulse: None,
             notice: None,
         };
         if let Some(p) = open {
@@ -324,6 +326,46 @@ impl App {
         }
     }
 
+    /// How it looks here, for Pulse (see `suite_status`), twice a second.
+    fn tell_pulse(&mut self) {
+        if !crate::suite_status::on()
+            || self
+                .told_pulse
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
+        self.told_pulse = Some(Instant::now());
+        let live = self.mode == Mode::Show;
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        if let Some(doc) = &self.doc {
+            if !self.connected() {
+                errors.push("the engine is not running".to_string());
+            }
+            errors.extend(self.status.warnings.iter().cloned());
+            if let Some(e) = &self.status.tc.error {
+                errors.push(format!("timecode: {e}"));
+            }
+            if live && self.status.tc.state == "lost" {
+                warnings.push("timecode lost".to_string());
+            }
+            if !self.status.ndi.problem.is_empty() {
+                errors.push(format!("NDI: {}", self.status.ndi.problem));
+            }
+            crate::suite_status::set(crate::suite_status::State {
+                show: Some(doc.show.name.clone()),
+                live,
+                unsaved: doc.dirty,
+                errors,
+                warnings,
+                files: Vec::new(),
+            });
+        } else {
+            crate::suite_status::set(Default::default());
+        }
+    }
+
     fn load_engine(&mut self) {
         self.load_at = None;
         let Some(d) = &self.doc else { return };
@@ -417,6 +459,7 @@ impl App {
             self.clock.observe(self.status.playing.as_ref(), at);
             self.preview_seen = self.status.preview.map(|p| (p, at));
         }
+        self.tell_pulse();
         self.poll_tempo();
         self.take_spoken();
         self.take_made();

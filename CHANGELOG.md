@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Tells Pulse how it is doing: the open show, whether it runs live, and what does not work right now, such as
+  a missing file. A small status file in the user's data folder is written every two seconds on a thread of
+  its own; Pulse Agent on this computer reads it. Nothing goes out to the network from here.
+
 ## 1.1.0
 
 - Calmer window on the Showtime Suite's shared design tokens (`ui_kit.rs`, the same file in every suite
