@@ -17,7 +17,8 @@ pub struct ExportWindow {
     /// Songs not exported.
     pub(crate) left_out: Vec<Id>,
     start_text: String,
-    start_init: bool,
+    /// The start has the focus: it is what was typed, not what is set.
+    start_typing: bool,
 }
 
 /// An export that is running.
@@ -29,6 +30,8 @@ pub struct ExportJob {
     /// Set the songs' timecode starts from the setlist file.
     set_tc: Option<(Timecode, FrameRate)>,
     folder: PathBuf,
+    /// The show it is of.
+    show: PathBuf,
 }
 
 /// The folder exports go to.
@@ -131,8 +134,7 @@ impl App {
         };
         let before = doc.show.clone();
         let rate = doc.show.rate;
-        if !w.start_init {
-            w.start_init = true;
+        if !w.start_typing {
             w.start_text = start_tc(&doc.show).format(rate);
         }
         let roles = roles(&doc.show);
@@ -273,14 +275,13 @@ impl App {
                                 .desired_width(110.0)
                                 .font(egui::TextStyle::Monospace),
                         );
+                        w.start_typing = r.has_focus();
                         match w.start_text.trim().parse::<Timecode>() {
-                            Ok(t) => e.start_tc = Some(t),
+                            Ok(t) if r.changed() => e.start_tc = Some(t),
+                            Ok(_) => {}
                             Err(_) => {
                                 ui.colored_label(theme::ERROR, "hh:mm:ss:ff");
                             }
-                        }
-                        if r.lost_focus() {
-                            w.start_text = e.start_tc.unwrap_or_default().format(rate);
                         }
                     });
                 }
@@ -397,7 +398,7 @@ impl App {
         let Some(dir) = doc.path.parent().map(Path::to_path_buf) else {
             return;
         };
-        let show = doc.show.clone();
+        let (show, path) = (doc.show.clone(), doc.path.clone());
         let left_out = self
             .export
             .as_ref()
@@ -455,6 +456,7 @@ impl App {
                     rx,
                     set_tc,
                     folder: to,
+                    show: path,
                 })
             }
             Err(e) => self.say(format!("Could not export: {e}"), theme::ERROR),
@@ -471,11 +473,12 @@ impl App {
         };
         let set_tc = j.set_tc;
         let folder = j.folder.clone();
+        let doc = self.doc.as_mut().filter(|d| d.path == j.show);
         self.export_job = None;
         match r {
             Err(e) => self.say(format!("Export: {e}"), theme::ERROR),
             Ok(r) => {
-                if let (Some((start, rate)), Some(doc)) = (set_tc, &mut self.doc) {
+                if let (Some((start, rate)), Some(doc)) = (set_tc, doc) {
                     let before = doc.show.clone();
                     for (_, p) in &r.songs {
                         if let Some(s) = doc.show.songs.iter_mut().find(|s| s.id == p.song) {
@@ -500,7 +503,7 @@ impl App {
                     false => theme::WARN,
                 };
                 if !r.problems.is_empty() {
-                    text.push_str(&format!(". Left out: {}", r.problems.join("; ")));
+                    text.push_str(&format!(". Problems: {}", r.problems.join("; ")));
                 }
                 self.say(text, color);
             }
@@ -545,7 +548,7 @@ fn summary(show: &Show, r: &Report, set_tc: Option<(Timecode, FrameRate)>) -> St
         }
     }
     if !r.problems.is_empty() {
-        s.push_str("\nLeft out:\n");
+        s.push_str("\nProblems:\n");
         for p in &r.problems {
             s.push_str(&format!("  {p}\n"));
         }

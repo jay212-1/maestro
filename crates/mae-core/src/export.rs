@@ -143,6 +143,29 @@ impl Default for Export {
 }
 
 impl Export {
+    /// Settings nobody can choose (a file edited by hand, a damaged one)
+    /// become ones that work.
+    pub fn repair(&mut self) {
+        if ![44_100, 48_000].contains(&self.rate) {
+            self.rate = 48_000;
+        }
+        if ![16, 24].contains(&self.bits) {
+            self.bits = 24;
+        }
+        if !(96..=320).contains(&self.kbps) {
+            self.kbps = 256;
+        }
+        self.gap_secs = match self.gap_secs.is_finite() {
+            true => self.gap_secs.clamp(0.0, 600.0),
+            false => 5.0,
+        };
+        for c in &mut self.channels {
+            if !c.gain_db.is_finite() {
+                c.gain_db = 0.0;
+            }
+        }
+    }
+
     /// Files of `channels` channels each.
     pub fn file_channels(&self) -> usize {
         match self.split {
@@ -224,21 +247,64 @@ impl Preset {
     }
 }
 
+/// Characters and bytes a file name may have; endings come on top (systems
+/// allow 255).
+const MAX_CHARS: usize = 120;
+const MAX_BYTES: usize = 200;
+
+/// Names Windows keeps for devices, whatever ending they have.
+fn reserved(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or_default().trim_end();
+    let n = first.to_ascii_uppercase();
+    ["CON", "PRN", "AUX", "NUL"].contains(&n.as_str())
+        || ["COM", "LPT"].iter().any(|d| {
+            n.strip_prefix(d)
+                .is_some_and(|x| x.len() == 1 && ("1"..="9").contains(&x))
+        })
+}
+
+/// The start of `s`, at most this long, without spaces and dots at its end.
+fn cut(s: &str, chars: usize, bytes: usize) -> &str {
+    let end = s
+        .char_indices()
+        .take(chars)
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|end| *end <= bytes)
+        .last()
+        .unwrap_or(0);
+    s[..end].trim_end_matches([' ', '.'])
+}
+
 /// A name that is safe as a file name on every system.
 pub fn file_name(name: &str) -> String {
-    let s: String = name
-        .chars()
+    file_name_with(name, "")
+}
+
+/// `name` and `end` (" - Click"): a long name is cut, not its end.
+pub fn file_name_with(name: &str, end: &str) -> String {
+    let end = clean(end);
+    let end = cut(&end, MAX_CHARS / 2, MAX_BYTES / 2);
+    let name = clean(name);
+    let name = cut(
+        name.trim_start_matches([' ', '.']),
+        MAX_CHARS - end.chars().count(),
+        MAX_BYTES - end.len(),
+    );
+    match name {
+        "" => format!("Untitled{end}"),
+        n if end.is_empty() && reserved(n) => format!("_{n}"),
+        n => format!("{n}{end}"),
+    }
+}
+
+fn clean(name: &str) -> String {
+    name.chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
             c if c.is_control() => ' ',
             c => c,
         })
-        .collect();
-    let s = s.trim().trim_matches('.').trim().to_string();
-    match s.is_empty() {
-        true => "Untitled".into(),
-        false => s.chars().take(120).collect(),
-    }
+        .collect()
 }
 
 #[cfg(test)]

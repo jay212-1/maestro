@@ -48,7 +48,7 @@ pub struct ExEntry {
 
 /// Read an exchange file; refuses other files and newer versions.
 pub fn read(json: &str) -> Result<Exchange, String> {
-    let x: Exchange = serde_json::from_str(json)
+    let x: Exchange = serde_json::from_str(json.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("This is not a Showtime exchange file: {e}"))?;
     if x.format != FORMAT {
         return Err("This is not a Showtime exchange file.".into());
@@ -121,7 +121,12 @@ pub fn import(show: &Show, x: &Exchange, n: usize) -> Import {
             })
             .flatten();
         let mut song = match (again, text) {
-            (Some(s), _) => s.clone(),
+            // Its place on the timecode and its number stay with the first.
+            (Some(s), _) => Song {
+                tc_start: None,
+                number: String::new(),
+                ..s.clone()
+            },
             (None, false) => new_song(x, e),
             (None, true) => Song {
                 title: label(&e.kind),

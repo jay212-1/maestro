@@ -302,7 +302,17 @@ impl Show {
         }
         for song in &mut self.songs {
             song.repair_audio();
+            song.repair_values();
         }
+        let c = &mut self.click;
+        for db in [&mut c.accent_db, &mut c.beat_db, &mut c.sub_db] {
+            *db = if db.is_finite() {
+                db.clamp(-40.0, 0.0)
+            } else {
+                0.0
+            };
+        }
+        self.export.repair();
     }
 }
 
@@ -457,6 +467,28 @@ impl Song {
         self.beats.retain(|b| b.is_finite() && *b >= 0.0);
         self.beats.sort_by(f64::total_cmp);
         self.beats.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+    }
+
+    /// Values as the editor offers them: it would put them right by itself
+    /// as soon as the song is looked at, and that would count as an edit.
+    fn repair_values(&mut self) {
+        self.bars = self.bars.min(MAX_BARS);
+        self.count_in = self.count_in.min(8);
+        self.subdivision = self.subdivision.clamp(1, 4);
+        for t in &mut self.tempo {
+            t.bar = t.bar.clamp(1, MAX_BARS);
+            t.beats = t.beats.clamp(1, 32);
+            t.bpm = match t.bpm.is_finite() {
+                true => t.bpm.clamp(*BPM.start(), *BPM.end()),
+                false => 120.0,
+            };
+        }
+        for c in &mut self.cues {
+            c.bar = c.bar.clamp(1, MAX_BARS);
+            c.beat = c.beat.clamp(1, 32);
+            c.lead_beats = c.lead_beats.min(64);
+            c.streamer_beats = c.streamer_beats.clamp(1, 64);
+        }
     }
 
     /// An id for a new stem.

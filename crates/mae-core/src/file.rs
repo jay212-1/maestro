@@ -30,6 +30,8 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> FileError + '_ {
 }
 
 pub fn parse(text: &str) -> Result<Show, FileError> {
+    // Text editors on Windows put a byte order mark first.
+    let text = text.trim_start_matches('\u{feff}');
     let mut doc: Value = serde_json::from_str(text).map_err(|e| FileError::Parse(e.to_string()))?;
     let Some(obj) = doc.as_object_mut() else {
         return Err(FileError::Parse("expected a JSON object".into()));

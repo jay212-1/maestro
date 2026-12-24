@@ -3,10 +3,10 @@
 use crate::bounce::{Bounce, Part, StemIn, BLOCK};
 use crate::score::Score;
 use crate::sound;
-use mae_core::export::{file_name, Cut, Export, Format};
+use mae_core::export::{file_name, file_name_with, Cut, Export, Format};
 use mae_core::show::{FrameRate, Id, Show, Song};
 use mae_core::tempo::Timeline;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -47,23 +47,10 @@ pub struct Report {
     pub clipped: u64,
 }
 
-/// Frames of a stem, from its header or by reading it.
+/// Frames of a stem at `rate`.
 fn stem_frames(path: &Path, rate: u32) -> Result<u64, String> {
-    let info = crate::decode::info(path)?;
-    if let Some(f) = info.frames {
-        return Ok((f as f64 * f64::from(rate) / f64::from(info.rate)).round() as u64);
-    }
-    let mut s = crate::decode::Stream::open(path, rate)?;
-    let mut n = 0u64;
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let got = s.read(65_536, &mut buf)?;
-        if got == 0 {
-            return Ok(n);
-        }
-        n += got as u64;
-    }
+    let (n, own) = crate::decode::frames(path)?;
+    Ok((n as f64 * f64::from(rate) / f64::from(own.max(1))).round() as u64)
 }
 
 /// A stem's file on this computer.
@@ -79,7 +66,9 @@ pub fn resolve(dir: &Path, file: &str) -> PathBuf {
 pub struct Sounds {
     dir: PathBuf,
     rate: u32,
-    cache: HashMap<String, Option<Arc<Vec<f32>>>>,
+    cache: HashMap<String, Result<Arc<Vec<f32>>, String>>,
+    /// Files asked for that could not be read.
+    missing: Vec<String>,
 }
 
 impl Sounds {
@@ -88,15 +77,31 @@ impl Sounds {
             dir: dir.to_path_buf(),
             rate,
             cache: HashMap::new(),
+            missing: Vec::new(),
         }
+    }
+
+    /// What could not be read since the last time this was asked.
+    fn take_missing(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.missing)
     }
 
     fn get(&mut self, file: &str) -> Option<Arc<Vec<f32>>> {
         let (dir, rate) = (&self.dir, self.rate);
-        self.cache
+        let found = self
+            .cache
             .entry(file.to_string())
-            .or_insert_with(|| sound::read_wav(&dir.join(file), rate).ok().map(Arc::new))
-            .clone()
+            .or_insert_with(|| sound::read_wav(&dir.join(file), rate).map(Arc::new));
+        match found {
+            Ok(s) => Some(s.clone()),
+            Err(e) => {
+                let e = format!("{file}: {e}");
+                if !self.missing.contains(&e) {
+                    self.missing.push(e);
+                }
+                None
+            }
+        }
     }
 }
 
@@ -174,10 +179,15 @@ pub fn plan(
         let mut p = match part(show, song, &mut sounds) {
             Ok(p) => p,
             Err(err) => {
+                sounds.take_missing();
                 problems.push(format!("{name}: {err}"));
                 continue;
             }
         };
+        // Exported all the same, but it has to be known.
+        for m in sounds.take_missing() {
+            problems.push(format!("{name}: an announcement is missing: {m}"));
+        }
         let secs = p.len as f64 / f64::from(e.rate);
         match e.cut {
             Cut::Songs => {
@@ -296,18 +306,50 @@ impl Out {
     }
 
     fn finish(self) -> Result<PathBuf, String> {
-        match self.sink {
-            Sink::Wav(w, _) => w.finalize().map_err(|e| e.to_string())?,
-            Sink::Mp3(m) => m.finish()?,
+        let written = match self.sink {
+            Sink::Wav(w, _) => w.finalize().map_err(|e| e.to_string()),
+            Sink::Mp3(m) => m.finish(),
+        };
+        let done = written
+            .and_then(|()| std::fs::rename(&self.tmp, &self.path).map_err(|e| e.to_string()));
+        match done {
+            Ok(()) => Ok(self.path),
+            Err(e) => {
+                let _ = std::fs::remove_file(&self.tmp);
+                Err(format!("{}: {e}", self.path.display()))
+            }
         }
-        std::fs::rename(&self.tmp, &self.path).map_err(|e| e.to_string())?;
-        Ok(self.path)
     }
 
     fn abandon(self) {
         drop(self.sink);
         let _ = std::fs::remove_file(&self.tmp);
     }
+}
+
+/// A name no other file of this export has (systems differ on whether
+/// "Click" and "click" are the same: here they are).
+fn unique(used: &mut HashSet<String>, name: &str) -> String {
+    let mut n = 1;
+    loop {
+        let try_it = match n {
+            1 => name.to_string(),
+            n => file_name_with(name, &format!(" ({n})")),
+        };
+        if used.insert(try_it.to_lowercase()) {
+            return try_it;
+        }
+        n += 1;
+    }
+}
+
+/// A WAV file counts its bytes in 32 bits.
+fn too_large(e: &Export, frames: u64) -> bool {
+    let bytes = if e.bits == 16 { 2 } else { 3 };
+    let all = frames
+        .saturating_mul(e.file_channels() as u64)
+        .saturating_mul(bytes);
+    e.format == Format::Wav && all > u64::from(u32::MAX) - 1024
 }
 
 /// Make the files in `folder`. `progress(done, all)` in frames.
@@ -321,15 +363,21 @@ pub fn run(
     if let Some(p) = e.problem() {
         return Err(p);
     }
+    let frames = |p: &Planned| p.parts.iter().map(|p| p.at + p.len).max().unwrap_or(0);
+    if let Some(p) = planned.iter().find(|p| too_large(e, frames(p))) {
+        return Err(format!(
+            "\"{}\" would be larger than 4 GB, which is all a WAV file holds: make a file for \
+             each channel or for each song",
+            p.name
+        ));
+    }
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let ext = match e.format {
         Format::Wav => "wav",
         Format::Mp3 => "mp3",
     };
-    let all: u64 = planned
-        .iter()
-        .map(|p| p.parts.iter().map(|p| p.at + p.len).max().unwrap_or(0))
-        .sum();
+    let all: u64 = planned.iter().map(frames).sum();
+    let mut used = HashSet::new();
     let mut done = 0u64;
     let mut report = Report::default();
     for file in planned {
@@ -337,7 +385,7 @@ pub fn run(
         let made: Result<(), String> = (|| {
             match e.split {
                 false => outs.push(Out::create(
-                    folder.join(format!("{}.{ext}", file.name)),
+                    folder.join(format!("{}.{ext}", unique(&mut used, &file.name))),
                     (0..e.channels.len()).collect(),
                     e,
                 )?),
@@ -347,7 +395,8 @@ pub fn run(
                             "" => format!("{}", i + 1),
                             n => n.to_string(),
                         };
-                        let name = file_name(&format!("{} - {ch}", file.name));
+                        let name = file_name_with(&file.name, &format!(" - {ch}"));
+                        let name = unique(&mut used, &name);
                         outs.push(Out::create(
                             folder.join(format!("{name}.{ext}")),
                             vec![i],
@@ -382,10 +431,22 @@ pub fn run(
             return Err(err);
         }
         let mut first = None;
+        let mut failed = None;
         for o in outs {
-            let p = o.finish()?;
-            first.get_or_insert(p.clone());
-            report.files.push(p);
+            if failed.is_some() {
+                o.abandon();
+                continue;
+            }
+            match o.finish() {
+                Ok(p) => {
+                    first.get_or_insert(p.clone());
+                    report.files.push(p);
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         if let Some(p) = first {
             for s in file.songs {

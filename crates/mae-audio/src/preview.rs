@@ -57,7 +57,6 @@ pub fn start(
         rate,
         vec![part],
     );
-    b.seek(from);
     let frames = b.len.saturating_sub(from);
     // Half a second ahead.
     let (tx, rx) = RingBuffer::new(rate as usize);
@@ -65,7 +64,15 @@ pub fn start(
     let s = stop.clone();
     std::thread::Builder::new()
         .name("preview".into())
-        .spawn(move || feed(b, tx, &s, click, audio))?;
+        .spawn(move || {
+            // Reads all there is before `from`: not on the caller's time.
+            let mut at = 0;
+            while at < from && !s.load(Ordering::Relaxed) {
+                at = from.min(at + 16 * crate::bounce::BLOCK as u64);
+                b.seek(at);
+            }
+            feed(b, tx, &s, click, audio);
+        })?;
     Ok((rx, Feed { stop, frames }))
 }
 

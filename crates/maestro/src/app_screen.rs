@@ -326,6 +326,7 @@ impl App {
         let s = s.checked();
         if s != before {
             self.status.ndi.settings = s.clone();
+            self.ndi_sent = Some((s.clone(), Instant::now()));
             self.ndi_name = Some(s.name.clone());
             self.send(ToEngine::Ndi { settings: s });
         }

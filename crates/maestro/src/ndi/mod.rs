@@ -229,8 +229,11 @@ pub fn run(config: &Path) {
             report.error = e;
             draw = None;
             gpu = None;
+            std::thread::sleep(Duration::from_millis(100));
             continue;
         }
+        // Whatever was wrong before: there are pictures again.
+        report.error.clear();
         longest = longest.max(t.elapsed().as_secs_f64() * 1000.0);
         o.send(&px);
         frames += 1;

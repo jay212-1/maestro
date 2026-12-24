@@ -22,8 +22,14 @@ pub struct Span {
     pub end: f64,
 }
 
+/// Seconds after which the timecode starts at 00:00:00:00 again.
+pub fn day_secs(rate: FrameRate) -> f64 {
+    frame_secs(rate.frames_per_day() as f64, rate)
+}
+
 /// The songs with a timecode start, in time order. A song that runs until it
-/// is stopped ends where the next one begins.
+/// is stopped ends where the next one begins (the last one: where the first
+/// one of the next day does).
 pub fn spans(show: &Show) -> Vec<Span> {
     let mut all: Vec<Span> = show
         .songs
@@ -45,7 +51,22 @@ pub fn spans(show: &Show) -> Vec<Span> {
             prev.end = prev.end.min(next);
         }
     }
+    if let Some(first) = all.first().map(|s| s.start) {
+        if let Some(last) = all.last_mut() {
+            last.end = last.end.min(first + day_secs(show.rate));
+        }
+    }
     all
+}
+
+/// [`song_at`] on a timecode that goes over midnight: a song may start just
+/// after it, or have started before it.
+pub fn song_at_day(spans: &[Span], secs: f64, ahead: f64, rate: FrameRate) -> Option<(Id, f64)> {
+    let day = day_secs(rate);
+    let secs = secs.rem_euclid(day);
+    [secs - day, secs, secs + day]
+        .into_iter()
+        .find_map(|s| song_at(spans, s, ahead))
 }
 
 /// The song at `secs` on the timecode, or the next one if it begins within
@@ -115,6 +136,34 @@ mod tests {
         // Between songs: none.
         assert_eq!(song_at(&s, 3640.0, 0.0), None);
         assert!(overlaps(&show()).is_empty());
+    }
+
+    #[test]
+    fn songs_go_over_midnight() {
+        let song = |id, tc: &str| Song {
+            id,
+            count_in: 0,
+            tc_start: tc.parse().ok(),
+            ..Song::default()
+        };
+        let s = spans(&Show {
+            songs: vec![song(1, "23:59:50:00"), song(2, "00:00:05:00")],
+            ..Show::default()
+        });
+        let at = |secs| song_at_day(&s, secs, 0.1, FrameRate::F25);
+        assert_eq!(at(86_395.0), Some((1, 5.0)));
+        assert_eq!(at(86_401.0), Some((1, 11.0)), "a clock that counts on");
+        assert_eq!(at(1.0), Some((1, 11.0)));
+        assert_eq!(at(6.0), Some((2, 1.0)));
+        // Open until the next one begins, not again after it.
+        assert_eq!(at(3000.0), None);
+        // Just before a song at 00:00:00:00.
+        let s = spans(&Show {
+            songs: vec![song(1, "23:59:50:00"), song(2, "00:00:00:00")],
+            ..Show::default()
+        });
+        let (id, secs) = song_at_day(&s, 86_399.95, 0.1, FrameRate::F25).unwrap();
+        assert!(id == 2 && (secs + 0.05).abs() < 1e-6);
     }
 
     #[test]

@@ -10,6 +10,60 @@ use egui::{
 };
 use mae_core::file;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Which of the recent shows are there, and when they were saved. Looked up beside the window: a
+/// network drive that is off answers after many seconds.
+#[derive(Default)]
+struct There {
+    found: Vec<Found>,
+    looking: Option<Receiver<Vec<Found>>>,
+    at: Option<Instant>,
+}
+
+/// A recent show, and when it was saved; none: it is not there.
+type Found = (PathBuf, Option<SystemTime>);
+
+const LOOK: Duration = Duration::from_secs(3);
+
+impl There {
+    fn look(&mut self, all: &[PathBuf], ctx: &egui::Context) {
+        if let Some(rx) = &self.looking {
+            match rx.try_recv() {
+                Ok(m) => self.found = m,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.looking = None;
+        }
+        if self.at.is_some_and(|t| t.elapsed() < LOOK) {
+            ctx.request_repaint_after(LOOK);
+            return;
+        }
+        self.at = Some(Instant::now());
+        let (tx, rx) = channel();
+        let (all, ctx) = (all.to_vec(), ctx.clone());
+        let started = std::thread::Builder::new()
+            .name("recent".into())
+            .spawn(move || {
+                let saved = |p: &PathBuf| {
+                    let m = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
+                    Some(m.modified().unwrap_or(std::time::UNIX_EPOCH))
+                };
+                let _ = tx.send(
+                    all.into_iter()
+                        .map(|p| {
+                            let t = saved(&p);
+                            (p, t)
+                        })
+                        .collect(),
+                );
+                ctx.request_repaint();
+            });
+        self.looking = started.is_ok().then_some(rx);
+    }
+}
 
 /// The new-show form of the start screen.
 #[derive(Default)]
@@ -22,6 +76,7 @@ pub struct StartState {
     /// The new show takes its songs from this Blueprint exchange file.
     pub blueprint: Option<PathBuf>,
     pub error: Option<String>,
+    there: There,
     banner: Option<TextureHandle>,
 }
 
@@ -100,9 +155,8 @@ impl App {
             ));
             return;
         }
-        self.create(&path);
-        if self.doc.is_none() {
-            // `create` said why.
+        if !self.create(&path) {
+            // It said why.
             return;
         }
         self.start.form = false;
@@ -262,6 +316,8 @@ impl App {
         if recent.is_empty() {
             return;
         }
+        self.start.there.look(&recent, ui.ctx());
+        let found = &self.start.there.found;
         ui.add_space(28.0);
         let width = 3.0 * w + 2.0 * gap;
         ui.horizontal(|ui| {
@@ -296,7 +352,9 @@ impl App {
                 ui.set_width(width - 12.0);
                 let rows = ((ui.available_height() - 40.0) / 44.0).floor().max(1.0) as usize;
                 for p in recent.iter().take(rows) {
-                    if recent_row(ui, p).clicked() {
+                    // Until it is known: there.
+                    let known = found.iter().find(|(f, _)| f == p).map(|(_, t)| *t);
+                    if recent_row(ui, p, known).clicked() {
                         open = Some(p.clone());
                     }
                 }
@@ -593,7 +651,8 @@ pub fn maestro_mark(p: &egui::Painter, r: Rect) {
     p.circle_filled(at(654.0, 399.0), 46.0 * u, ink);
 }
 
-fn recent_row(ui: &mut egui::Ui, p: &Path) -> egui::Response {
+fn recent_row(ui: &mut egui::Ui, p: &Path, known: Option<Option<SystemTime>>) -> egui::Response {
+    let there = known != Some(None);
     let w = ui.available_width();
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::click());
     let name = p
@@ -601,7 +660,6 @@ fn recent_row(ui: &mut egui::Ui, p: &Path) -> egui::Response {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    let there = p.is_file();
     let painter = ui.painter();
     if r.hovered() {
         painter.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(32, 34, 42));
@@ -631,9 +689,8 @@ fn recent_row(ui: &mut egui::Ui, p: &Path) -> egui::Response {
         egui::FontId::proportional(12.0),
         MUTED,
     );
-    let when = std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
+    let when = known
+        .flatten()
         .and_then(|t| t.elapsed().ok())
         .map(|d| ago(d.as_secs()))
         .unwrap_or_default();

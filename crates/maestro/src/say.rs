@@ -39,7 +39,8 @@ impl Voice {
     }
 }
 
-/// A new file name in the folder for `wanted`.
+/// A new, empty file in the folder for `wanted`. Made at once: two
+/// announcements spoken at the same time must not get the same name.
 fn place(dir: &Path, wanted: &str) -> std::io::Result<PathBuf> {
     let folder = dir.join(FOLDER);
     std::fs::create_dir_all(&folder)?;
@@ -58,13 +59,18 @@ fn place(dir: &Path, wanted: &str) -> std::io::Result<PathBuf> {
         "" => "Announcement",
         c => c,
     };
-    Ok((1..)
-        .map(|n| match n {
+    let mut n = 1;
+    loop {
+        let p = match n {
             1 => folder.join(format!("{clean}.wav")),
             n => folder.join(format!("{clean} {n}.wav")),
-        })
-        .find(|p| !p.exists())
-        .unwrap_or_default())
+        };
+        match std::fs::File::create_new(&p) {
+            Ok(_) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// As the show file names it.
@@ -80,14 +86,20 @@ pub fn import(dir: &Path, file: &Path) -> Result<String, String> {
     }
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let to = place(dir, &name).map_err(|e| e.to_string())?;
-    std::fs::copy(file, &to).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::copy(file, &to) {
+        let _ = std::fs::remove_file(&to);
+        return Err(e.to_string());
+    }
     Ok(relative(&to))
 }
 
 /// Let the computer speak `text` into a file next to the show. Takes a while.
 pub fn speak(dir: &Path, text: &str, voice: Voice) -> Result<String, String> {
     let to = place(dir, text).map_err(|e| e.to_string())?;
-    speak_into(&to, text, voice)?;
+    if let Err(e) = speak_into(&to, text, voice) {
+        let _ = std::fs::remove_file(&to);
+        return Err(e);
+    }
     Ok(relative(&to))
 }
 

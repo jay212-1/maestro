@@ -5,7 +5,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use mae_core::ipc::{SyncSettings, TcSource};
 use sm_timecode::{LtcDecoder, MtcEvent, MtcReceiver, Timecode};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -243,11 +243,9 @@ impl Input {
         std::thread::Builder::new()
             .name("mae-ltc".into())
             .spawn(move || {
-                if let Err(e) = ltc(device, channel, &tx, &shared, &st) {
-                    tracing::error!("LTC: {e}");
-                    let mut sh = lock(&shared);
-                    (sh.input, sh.error) = (String::new(), Some(e));
-                }
+                keep_open(&st, &shared, Duration::from_secs(2), || {
+                    ltc(device.clone(), channel, &tx, &shared, &st)
+                });
             })
             .map_err(|e| e.to_string())?;
         self.ltc = Some(stop);
@@ -290,7 +288,38 @@ fn mtc(tx: Sender<Heard>) -> impl FnMut(&[u8]) + Send + 'static {
     }
 }
 
-/// Until `stop`.
+/// `open` runs until `stop`; when it fails (the device is not there yet, or
+/// was unplugged) it is tried again after `pause`.
+fn keep_open(
+    stop: &AtomicBool,
+    shared: &Mutex<Shared>,
+    pause: Duration,
+    mut open: impl FnMut() -> Result<(), String>,
+) {
+    while !stop.load(Relaxed) {
+        let Err(e) = open() else { return };
+        let failed = Instant::now();
+        {
+            let mut sh = lock(shared);
+            // By now another input may have taken over.
+            if stop.load(Relaxed) {
+                return;
+            }
+            if sh.error.as_ref() != Some(&e) {
+                tracing::error!("LTC: {e}");
+            }
+            (sh.input, sh.error) = (String::new(), Some(e));
+        }
+        while failed.elapsed() < pause && !stop.load(Relaxed) {
+            std::thread::sleep(pause.min(Duration::from_millis(100)));
+        }
+    }
+}
+
+/// An audio input that brings nothing for this long is gone.
+const LTC_SILENT: Duration = Duration::from_secs(3);
+
+/// Until `stop`, or until the input fails.
 fn ltc(
     device: Option<String>,
     channel: usize,
@@ -317,8 +346,11 @@ fn ltc(
     let mut decoder = LtcDecoder::new(rate);
     let (mut mono, mut frames, mut pushed) = (Vec::new(), Vec::new(), 0u64);
     let tx = tx.clone();
+    let blocks = Arc::new(AtomicU64::new(0));
+    let count = blocks.clone();
     let mut feed = move |x: &mut dyn Iterator<Item = f32>| {
         let now = Instant::now();
+        count.fetch_add(1, Relaxed);
         mono.clear();
         mono.extend(x.skip(ch).step_by(n.max(1)));
         pushed += mono.len() as u64;
@@ -336,7 +368,14 @@ fn ltc(
             });
         }
     };
-    let err = |e: cpal::StreamError| tracing::error!("LTC input: {e}");
+    let failed = Arc::new(AtomicBool::new(false));
+    let f = failed.clone();
+    let err = move |e: cpal::StreamError| {
+        tracing::error!("LTC input: {e}");
+        if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+            f.store(true, Relaxed);
+        }
+    };
     let cfg: cpal::StreamConfig = c.config();
     let stream = match c.sample_format() {
         cpal::SampleFormat::F32 => d.build_input_stream(
@@ -361,9 +400,53 @@ fn ltc(
     }
     .map_err(|e| format!("{name}: {e}"))?;
     stream.play().map_err(|e| format!("{name}: {e}"))?;
-    lock(shared).input = format!("LTC on \"{name}\", input {}", ch + 1);
+    {
+        let mut sh = lock(shared);
+        if stop.load(Relaxed) {
+            return Ok(());
+        }
+        sh.input = format!("LTC on \"{name}\", input {}", ch + 1);
+        sh.error = None;
+    }
+    let (mut seen, mut at) = (0, Instant::now());
     while !stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
+        let n = blocks.load(Relaxed);
+        if n != seen {
+            (seen, at) = (n, Instant::now());
+        }
+        if failed.load(Relaxed) || at.elapsed() > LTC_SILENT {
+            return Err(format!("{name}: the audio input for LTC is gone"));
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_input_that_comes_later_is_found() {
+        let (stop, shared) = (AtomicBool::new(false), Mutex::new(Shared::default()));
+        let mut tries = 0;
+        keep_open(&stop, &shared, Duration::from_millis(5), || {
+            tries += 1;
+            if tries < 3 {
+                return Err("not connected".into());
+            }
+            assert_eq!(lock(&shared).error.as_deref(), Some("not connected"));
+            stop.store(true, Relaxed);
+            Ok(())
+        });
+        assert_eq!(tries, 3);
+        // Told to stop meanwhile: the message of the next input stays.
+        let stop = AtomicBool::new(false);
+        lock(&shared).error = None;
+        keep_open(&stop, &shared, Duration::from_millis(5), || {
+            stop.store(true, Relaxed);
+            Err("late".into())
+        });
+        assert_eq!(lock(&shared).error, None);
+    }
 }

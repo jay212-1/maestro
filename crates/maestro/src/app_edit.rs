@@ -18,7 +18,15 @@ enum Act {
     Files,
 }
 
-/// Move the click against the audio by `d` seconds.
+/// Tempo changes and cues in the order of the song.
+fn put_in_order(song: &mut Song) {
+    song.tempo.sort_by_key(|t| t.bar);
+    if let Some(t) = song.tempo.first_mut() {
+        t.bar = 1;
+    }
+    song.cues.sort_by_key(|c| (c.bar, c.beat));
+}
+
 /// One beat (in Free) dragged, never past its neighbours.
 fn move_beat(song: &mut Song, i: usize, d: f64) {
     let lo = match i {
@@ -34,6 +42,7 @@ fn move_beat(song: &mut Song, i: usize, d: f64) {
     }
 }
 
+/// Move the click against the audio by `d` seconds.
 fn shift_click(song: &mut Song, d: f64) {
     match song.mode {
         TempoMode::Grid => song.start_secs = (song.start_secs + d).max(0.0),
@@ -214,6 +223,8 @@ impl App {
                 s.id = before.next_id();
                 s.title.push_str(" copy");
                 s.number.clear();
+                // Two songs at one place: the timecode could only mean one.
+                s.tc_start = None;
                 edit = Some(s.id);
                 songs.insert(i + 1, s);
             }
@@ -274,12 +285,20 @@ impl App {
         let cursor = id.and_then(|i| self.cursor.get(&i).copied());
         let mut listen: Option<Option<f64>> = None;
         let mut levels = self.preview_db;
+        let mut levels_set = false;
         let detecting = self
             .tempo_job
             .as_ref()
             .filter(|j| Some(j.song) == id)
             .map(|j| j.progress());
         let Some(doc) = &mut self.doc else { return };
+        // Not under the fingers of someone typing a number. No edit: it would
+        // be done again after every Undo, and Undo would get no further.
+        let idle =
+            ui.ctx().memory(|m| m.focused().is_none()) && !ui.input(|i| i.pointer.any_down());
+        if let Some(song) = doc.show.songs.iter_mut().find(|s| Some(s.id) == id && idle) {
+            put_in_order(song);
+        }
         let before = doc.show.clone();
         let id = self.edit;
         let place = doc
@@ -317,13 +336,6 @@ impl App {
             match doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
                 Some(song) if song.is_text() => crate::app_screen::text_entry(ui, song),
                 Some(song) => {
-                    // Not under the fingers of someone typing a number.
-                    let idle = ui.ctx().memory(|m| m.focused().is_none())
-                        && !ui.input(|i| i.pointer.any_down());
-                    if idle {
-                        song.tempo.sort_by_key(|t| t.bar);
-                        song.cues.sort_by_key(|c| (c.bar, c.beat));
-                    }
                     let time = shown.get(song).clone();
                     let shared = twice
                         .iter()
@@ -351,10 +363,13 @@ impl App {
                                 }
                             }
                             ui.add_space(10.0);
-                            ui.label("Click");
-                            ui.add(Slider::new(&mut levels.0, -40.0..=6.0).suffix(" dB"));
-                            ui.label("Audio");
-                            ui.add(Slider::new(&mut levels.1, -40.0..=6.0).suffix(" dB"));
+                            for (t, db) in [("Click", &mut levels.0), ("Audio", &mut levels.1)] {
+                                ui.label(t);
+                                let r = ui.add(Slider::new(db, -40.0..=6.0).suffix(" dB"));
+                                // Heard once it is let go: each change starts the
+                                // song again from where it is.
+                                levels_set |= r.drag_stopped() || (r.changed() && !r.dragged());
+                            }
                             ui.add_space(10.0);
                             let at = cursor.map(|c| c - time.audio);
                             if ui
@@ -424,9 +439,8 @@ impl App {
         if let (Some(t), Some(i)) = (seek, id) {
             self.cursor.insert(i, t);
         }
-        let changed_levels = levels != self.preview_db;
         self.preview_db = levels;
-        if changed_levels && listening.is_some() && listen.is_none() {
+        if levels_set && listening.is_some() && listen.is_none() {
             listen = Some(now);
         }
         match (listen, id) {
@@ -793,7 +807,6 @@ fn tempo_table(ui: &mut Ui, song: &mut Song, taps: &mut Taps) {
         ui.end_row();
         for (i, t) in song.tempo.iter_mut().enumerate() {
             if i == 0 {
-                t.bar = 1;
                 ui.label("1");
             } else {
                 ui.add(DragValue::new(&mut t.bar).range(2..=MAX_BARS).speed(0.1));

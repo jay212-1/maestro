@@ -8,7 +8,9 @@ use crate::timecode::{Heard, Input};
 use mae_audio::output::Output;
 use mae_audio::{gain, sound};
 use mae_core::file::atomic_write;
-use mae_core::ipc::{AudioSettings, AudioStatus, Device, Playing, Status, SyncSettings, ToEngine};
+use mae_core::ipc::{
+    AudioSettings, AudioStatus, Device, Playing, Status, SyncSettings, TcSource, ToEngine,
+};
 use mae_core::show::{Id, Show, Song};
 use mae_core::tempo::Timeline;
 use serde::{Deserialize, Serialize};
@@ -86,8 +88,19 @@ pub struct Player {
     warnings: Vec<String>,
     resume: Option<Resume>,
     saved: Instant,
-    /// A song listened to in the editor: it, where it started, the feed.
-    preview: Option<(Id, f64, mae_audio::preview::Feed)>,
+    preview: Option<Preview>,
+}
+
+type Fed = (rtrb::Consumer<f32>, mae_audio::preview::Feed);
+
+/// A song listened to in the editor.
+struct Preview {
+    song: Id,
+    /// Where it started.
+    from: f64,
+    /// Being made ready (long files take a moment).
+    coming: Option<Receiver<Result<Fed, String>>>,
+    feed: Option<mae_audio::preview::Feed>,
 }
 
 fn now_ms() -> u64 {
@@ -219,29 +232,43 @@ impl Player {
         let Some(rate) = self.out.as_ref().map(|o| o.rate) else {
             return;
         };
-        let mut sounds = mae_audio::export::Sounds::new(&self.dir, rate);
-        let part = match mae_audio::export::part(&self.show, &song, &mut sounds) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("preview {}: {e}", song.title);
-                return;
-            }
-        };
-        let at = (from.max(0.0) * f64::from(rate)) as u64;
-        match mae_audio::preview::start(part, rate, at, gain(click_db), gain(audio_db)) {
-            Ok((rx, feed)) => {
-                if let Some(out) = &mut self.out {
-                    out.controller.stream(rx);
-                }
-                self.preview = Some((id, from.max(0.0), feed));
+        let from = from.max(0.0);
+        let (dir, click) = (self.dir.clone(), self.show.click.clone());
+        let (tx, rx) = channel();
+        // Files are opened, announcements read: the timecode must not wait.
+        let made = std::thread::Builder::new()
+            .name("mae-preview".into())
+            .spawn(move || {
+                let show = Show {
+                    click,
+                    ..Show::default()
+                };
+                let mut sounds = mae_audio::export::Sounds::new(&dir, rate);
+                let at = (from * f64::from(rate)) as u64;
+                let fed = mae_audio::export::part(&show, &song, &mut sounds).and_then(|part| {
+                    mae_audio::preview::start(part, rate, at, gain(click_db), gain(audio_db))
+                        .map_err(|e| e.to_string())
+                });
+                let _ = tx.send(fed);
+            });
+        match made {
+            Ok(_) => {
+                self.preview = Some(Preview {
+                    song: id,
+                    from,
+                    coming: Some(rx),
+                    feed: None,
+                });
             }
             Err(e) => tracing::error!("preview: {e}"),
         }
     }
 
     fn end_preview(&mut self) {
-        if let Some((_, _, feed)) = self.preview.take() {
-            feed.stop();
+        if let Some(p) = self.preview.take() {
+            if let Some(feed) = p.feed {
+                feed.stop();
+            }
             if let Some(out) = &mut self.out {
                 out.controller.end_stream();
             }
@@ -250,15 +277,36 @@ impl Player {
 
     /// Where the preview is; it ends when all of it is heard.
     fn preview_at(&mut self) -> Option<mae_core::ipc::PreviewAt> {
-        let (id, from, feed) = self.preview.as_ref()?;
-        let out = self.out.as_ref()?;
+        let p = self.preview.as_mut()?;
+        let out = self.out.as_mut()?;
+        let ready = match p.coming.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => None,
+            Some(Err(TryRecvError::Disconnected)) => Some(Err("it could not be read".into())),
+            Some(Ok(r)) => Some(r),
+        };
+        match ready {
+            Some(Ok((rx, feed))) => {
+                out.controller.stream(rx);
+                (p.coming, p.feed) = (None, Some(feed));
+            }
+            Some(Err(e)) => {
+                tracing::warn!("preview: {e}");
+                self.end_preview();
+                return None;
+            }
+            None => {}
+        }
+        let (song, from) = (p.song, p.from);
+        let Some(feed) = &p.feed else {
+            return Some(mae_core::ipc::PreviewAt { song, secs: from });
+        };
         let played = out.controller.streamed();
         if played >= feed.frames {
             self.end_preview();
             return None;
         }
         Some(mae_core::ipc::PreviewAt {
-            song: *id,
+            song,
             secs: from + played as f64 / f64::from(out.rate),
         })
     }
@@ -266,6 +314,14 @@ impl Player {
     // --------------------------------------------------------------- show
 
     fn load(&mut self, show: Show, dir: PathBuf) {
+        // Another show, or the song is gone: nobody could stop it there.
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| self.dir != dir || show.song(p.song).is_none())
+        {
+            self.end_preview();
+        }
         self.show = show;
         self.dir = dir;
         if self.selected.is_none_or(|id| self.show.song(id).is_none()) {
@@ -290,6 +346,8 @@ impl Player {
                 self.selected = Some(r.song);
                 self.playing = Some(p);
                 self.rejoin = Some(Instant::now() + SETTLE);
+                // The timecode started it, and ends it.
+                self.follow.by_tc = self.sync.source != TcSource::Off;
             }
         }
     }
@@ -568,6 +626,8 @@ impl Player {
     fn take_output(&mut self, out: Output) {
         let (rate, now) = (out.rate, Instant::now());
         let clock = out.controller.clock();
+        // It went to the output that was there before.
+        self.end_preview();
         self.out = Some(out);
         self.moved = now;
         self.clock = clock;

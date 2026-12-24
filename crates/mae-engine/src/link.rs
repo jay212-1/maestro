@@ -35,6 +35,9 @@ struct Inner {
     /// Sent again after every (re)connection.
     open: Option<ToEngine>,
     load: Option<ToEngine>,
+    /// Settings changed while there was no engine to take them (the latest
+    /// of each kind): sent once it is there.
+    waiting: Vec<ToEngine>,
     status: Status,
     /// When it came.
     received: Instant,
@@ -81,6 +84,7 @@ impl Link {
                 out: None,
                 open: None,
                 load: None,
+                waiting: Vec::new(),
                 status: Status::default(),
                 received: Instant::now(),
             }),
@@ -114,12 +118,26 @@ impl Link {
 
     pub fn send(&self, m: ToEngine) {
         let mut i = self.shared.lock();
+        let mut sent = false;
         if let Some(s) = &i.out {
-            if let Err(e) = send(s, &m) {
-                // Half a message may be out: start over.
-                tracing::error!("engine: {e}");
-                let _ = s.shutdown(std::net::Shutdown::Both);
+            match send(s, &m) {
+                Ok(()) => sent = true,
+                Err(e) => {
+                    // Half a message may be out: start over.
+                    tracing::error!("engine: {e}");
+                    let _ = s.shutdown(std::net::Shutdown::Both);
+                }
             }
+        }
+        let settings = matches!(
+            m,
+            ToEngine::Audio { .. } | ToEngine::Sync { .. } | ToEngine::Ndi { .. }
+        );
+        if settings && !sent {
+            let kind = std::mem::discriminant(&m);
+            i.waiting.retain(|w| std::mem::discriminant(w) != kind);
+            i.waiting.push(m);
+            return;
         }
         if matches!(m, ToEngine::Load { .. }) {
             i.load = Some(m);
@@ -215,12 +233,13 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
         return false;
     };
     let mut read = BufReader::new(read);
-    let mut line = String::new();
+    // Bytes: a pause in the middle of a letter must not lose what is there.
+    let mut line = Vec::new();
     let mut heard = Instant::now();
     let mut pid = None;
     loop {
-        match read.read_line(&mut line) {
-            Ok(n) if n > 0 && line.ends_with('\n') => {}
+        match read.read_until(b'\n', &mut line) {
+            Ok(n) if n > 0 && line.ends_with(b"\n") => {}
             // Ended.
             Ok(_) => return pid.is_some(),
             Err(e)
@@ -246,7 +265,7 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
             Err(_) => return pid.is_some(),
         }
         heard = Instant::now();
-        match serde_json::from_str(&line) {
+        match serde_json::from_slice(&line) {
             Ok(ToWindow::Welcome { version, pid: p }) => {
                 if version != env!("CARGO_PKG_VERSION") {
                     // Left over from before an update.
@@ -256,6 +275,9 @@ fn talk(shared: &Shared, s: TcpStream) -> bool {
                 }
                 pid = Some(p);
                 let mut i = shared.lock();
+                for m in std::mem::take(&mut i.waiting) {
+                    let _ = send(&s, &m);
+                }
                 for m in [&i.open, &i.load].into_iter().flatten() {
                     let _ = send(&s, m);
                 }

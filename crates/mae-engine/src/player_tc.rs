@@ -6,7 +6,7 @@ use crate::player::Player;
 use crate::timecode::Heard;
 use mae_core::chase::{ChaseStep, Chaser, TcObservation};
 use mae_core::ipc::{SyncSettings, TcInfo, TcSource};
-use mae_core::tc::{frame_secs, song_at, spans, Span};
+use mae_core::tc::{frame_secs, song_at_day, spans, Span};
 use sm_timecode::{convert_frame, FrameRate, TcTransport, Timecode};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 const AHEAD: f64 = 0.08;
 /// A song is moved only when it is this much off (seconds).
 const MOVE: f64 = 0.001;
+/// A song that belongs to the timecode waits this long for one it can hear
+/// (after a crash the sender has to connect again), or the freewheel time if
+/// that is longer.
+const ALONE: Duration = Duration::from_secs(4);
 
 /// MTC's rate code to the rate it stands for.
 fn mtc_rate(code: u8) -> FrameRate {
@@ -36,6 +40,8 @@ pub struct Follow {
     /// Where it is while stopped (frame at the show's rate).
     pub at: Option<u64>,
     pub warning: Option<String>,
+    /// A song of the timecode plays without any since then.
+    alone: Option<Instant>,
 }
 
 impl Player {
@@ -46,7 +52,15 @@ impl Player {
             i.apply(&self.sync);
         }
         if restart {
+            // Of the old source: neither where it was nor what was wrong.
+            while self.heard.try_recv().is_ok() {}
+            (self.follow.last, self.follow.at) = (None, None);
+            self.follow.warning = None;
             self.new_chaser();
+            // Nothing else would ever stop it.
+            if self.sync.source == TcSource::Off && self.follow.by_tc {
+                self.stop();
+            }
         }
     }
 
@@ -139,6 +153,18 @@ impl Player {
         if let Some(t) = running {
             self.follow_to(t, false);
         }
+        // A chase that begins anew (after a crash, another source or rate)
+        // never reports the timecode as lost if none comes.
+        if running.is_some() || self.playing.is_none() || !self.follow.by_tc {
+            self.follow.alone = None;
+            return;
+        }
+        let most = ALONE.max(Duration::from_millis(u64::from(self.sync.freewheel_ms)));
+        if self.follow.alone.get_or_insert_with(Instant::now).elapsed() > most {
+            tracing::warn!("no timecode");
+            self.follow.alone = None;
+            self.stop();
+        }
     }
 
     /// Seconds on the timecode at an output sample.
@@ -153,7 +179,7 @@ impl Player {
     fn follow_to(&mut self, t: TcTransport, jump: bool) {
         let now = self.now_sample();
         let secs = self.tc_secs_at(&t, now);
-        let Some((id, offset)) = song_at(&self.follow.spans, secs, AHEAD) else {
+        let Some((id, offset)) = song_at_day(&self.follow.spans, secs, AHEAD, t.rate) else {
             if jump && self.follow.by_tc {
                 self.stop();
             }
@@ -210,7 +236,7 @@ impl Player {
                 .map(|(tc, r)| tc.format(r))
                 .unwrap_or_default(),
             song: secs
-                .and_then(|s| song_at(&self.follow.spans, s, 0.0))
+                .and_then(|s| song_at_day(&self.follow.spans, s, 0.0, rate))
                 .map(|x| x.0),
             peers: self
                 .input

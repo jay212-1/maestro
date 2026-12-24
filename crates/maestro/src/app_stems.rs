@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Slices of a waveform per second.
 pub(crate) const PER_SEC: u32 = 100;
@@ -45,11 +46,39 @@ impl Wave {
     }
 }
 
+/// When a file was written and how long it is; none: it is not there.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// Files are looked at this often: a new mix, a disk that is back.
+const LOOK: Duration = Duration::from_secs(3);
+
+struct Entry {
+    wave: Wave,
+    /// The file it was read from.
+    stamp: Stamp,
+    /// Being read (again).
+    reading: bool,
+    asked: Instant,
+}
+
+enum News {
+    Read(PathBuf, Wave, Stamp),
+    /// These changed; the look is over.
+    Changed(Vec<PathBuf>),
+}
+
 /// Waveforms by file.
 pub(crate) struct Waves {
-    map: HashMap<PathBuf, Wave>,
-    tx: mpsc::Sender<(PathBuf, Wave)>,
-    rx: mpsc::Receiver<(PathBuf, Wave)>,
+    map: HashMap<PathBuf, Entry>,
+    looked: Option<Instant>,
+    looking: bool,
+    tx: mpsc::Sender<News>,
+    rx: mpsc::Receiver<News>,
 }
 
 impl Default for Waves {
@@ -57,6 +86,8 @@ impl Default for Waves {
         let (tx, rx) = mpsc::channel();
         Waves {
             map: HashMap::new(),
+            looked: None,
+            looking: false,
             tx,
             rx,
         }
@@ -66,35 +97,104 @@ impl Default for Waves {
 impl Waves {
     /// The waveform of `path`; asks for it the first time.
     pub(crate) fn get(&mut self, path: &Path, ctx: &egui::Context) -> Wave {
-        while let Ok((p, w)) = self.rx.try_recv() {
-            self.map.insert(p, w);
+        while let Ok(n) = self.rx.try_recv() {
+            match n {
+                News::Read(p, wave, stamp) => {
+                    if let Some(e) = self.map.get_mut(&p) {
+                        (e.wave, e.stamp, e.reading) = (wave, stamp, false);
+                    }
+                }
+                News::Changed(all) => {
+                    self.looking = false;
+                    for p in all {
+                        self.read(&p, ctx);
+                    }
+                }
+            }
         }
-        if let Some(w) = self.map.get(path) {
-            return w.clone();
+        self.look(ctx);
+        if let Some(e) = self.map.get_mut(path) {
+            e.asked = Instant::now();
+            return e.wave.clone();
         }
-        self.map.insert(path.to_path_buf(), Wave::Loading);
+        self.map.insert(
+            path.to_path_buf(),
+            Entry {
+                wave: Wave::Loading,
+                stamp: None,
+                reading: false,
+                asked: Instant::now(),
+            },
+        );
+        self.read(path, ctx);
+        Wave::Loading
+    }
+
+    /// Now and then: did the files change? Beside the window, a network
+    /// drive may take its time.
+    fn look(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(LOOK);
+        if self.looking || self.looked.is_some_and(|t| t.elapsed() < LOOK) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        // Waveforms nobody looks at any more are read again when needed.
+        self.map
+            .retain(|_, e| e.reading || e.asked.elapsed() < Duration::from_secs(600));
+        let files: Vec<(PathBuf, Stamp)> = self
+            .map
+            .iter()
+            .filter(|(_, e)| !e.reading && e.asked.elapsed() < LOOK * 2)
+            .map(|(p, e)| (p.clone(), e.stamp))
+            .collect();
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        self.looking = std::thread::Builder::new()
+            .name("files".into())
+            .spawn(move || {
+                let changed: Vec<PathBuf> = files
+                    .into_iter()
+                    .filter(|(p, was)| stamp(p) != *was)
+                    .map(|(p, _)| p)
+                    .collect();
+                let any = !changed.is_empty();
+                let _ = tx.send(News::Changed(changed));
+                if any {
+                    ctx.request_repaint();
+                }
+            })
+            .is_ok();
+    }
+
+    /// Read a file; what is known of it stays until then.
+    fn read(&mut self, path: &Path, ctx: &egui::Context) {
+        let Some(e) = self.map.get_mut(path).filter(|e| !e.reading) else {
+            return;
+        };
+        e.reading = true;
         let (tx, p, ctx) = (self.tx.clone(), path.to_path_buf(), ctx.clone());
         let started = std::thread::Builder::new()
             .name("waveform".into())
             .spawn(move || {
+                let was = stamp(&p);
                 let w = match mae_audio::decode::peaks(&p, PER_SEC) {
                     Ok(v) => Wave::Ready(Arc::new(v)),
                     Err(e) => Wave::Failed(e),
                 };
-                let _ = tx.send((p, w));
+                let _ = tx.send(News::Read(p, w, was));
                 ctx.request_repaint();
             });
-        if let Err(e) = started {
-            self.map
-                .insert(path.to_path_buf(), Wave::Failed(e.to_string()));
+        if let Err(err) = started {
+            (e.wave, e.reading) = (Wave::Failed(err.to_string()), false);
         }
-        Wave::Loading
     }
 }
 
 /// A stem's file on this computer.
 pub(crate) fn resolve(dir: &Path, file: &str) -> PathBuf {
     let p = Path::new(file);
+    if file == "." {
+        return dir.to_path_buf();
+    }
     match p.is_absolute() {
         true => p.to_path_buf(),
         false => dir.join(p),
@@ -104,6 +204,8 @@ pub(crate) fn resolve(dir: &Path, file: &str) -> PathBuf {
 /// How a show refers to a file: relative when it is in the show's folder.
 pub(crate) fn refer(dir: &Path, file: &Path) -> String {
     match file.strip_prefix(dir) {
+        // The show's folder itself.
+        Ok(rel) if rel.as_os_str().is_empty() => ".".into(),
         Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
         Err(_) => file.to_string_lossy().into_owned(),
     }

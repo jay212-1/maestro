@@ -77,6 +77,8 @@ struct Open {
     end: u64,
     gain: f32,
     role: String,
+    /// For messages.
+    file: String,
     done: bool,
 }
 
@@ -246,6 +248,7 @@ impl Bounce {
                         end,
                         gain: st.gain,
                         role: st.role.clone(),
+                        file: st.path.display().to_string(),
                         done: false,
                     });
                 }
@@ -267,7 +270,7 @@ impl Bounce {
             let got = match o.stream.read(want, &mut self.scratch) {
                 Ok(n) => n,
                 Err(e) => {
-                    self.problems.push(e);
+                    self.problems.push(format!("{}: {e}", o.file));
                     o.done = true;
                     continue;
                 }

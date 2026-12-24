@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::path::Path;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_FLAC, CODEC_ID_MP3};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -33,15 +34,27 @@ pub struct Reader {
     decoder: Box<dyn AudioDecoder>,
     track: u32,
     pub info: Info,
+    /// Frames of one unit of the packets' time stamps: (num, den).
+    unit: (u64, u64),
+    /// FLAC: which frame the next packet should start with. Damaged ones are
+    /// dropped before they get here.
+    expect: Option<u64>,
     /// Decoded, not yet handed out.
     pending: Vec<f32>,
     used: usize,
     done: bool,
 }
 
+/// A gap longer than this is no damage but a wrong time stamp.
+const MAX_GAP_SECS: u64 = 600;
+
 impl Reader {
     pub fn open(path: &Path) -> Result<Reader, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
+        let file = File::open(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "the file is not there".to_string(),
+            _ => e.to_string(),
+        })?;
+        let bytes = file.metadata().map_or(u64::MAX, |m| m.len());
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -71,11 +84,26 @@ impl Reader {
             return Err(format!("unusual sample rate {rate}"));
         }
         let channels = params.channels.as_ref().map_or(0, |c| c.count());
+        // An MP3 without a proper tag only guesses its length, and a WAV that
+        // was cut off says the length it should have had.
+        let bits = u64::from(params.bits_per_coded_sample.unwrap_or(0));
+        let sure = params.codec != CODEC_ID_MP3
+            && track.num_frames.is_none_or(|f| {
+                let pcm = f.saturating_mul(channels as u64).saturating_mul(bits) / 8;
+                !is_pcm(path) || pcm <= bytes
+            });
         let info = Info {
             rate,
             channels,
-            frames: track.num_frames,
+            frames: track.num_frames.filter(|_| sure),
         };
+        let unit = track.time_base.map_or((1, 1), |t| {
+            (
+                u64::from(t.numer.get()) * u64::from(rate),
+                u64::from(t.denom.get()),
+            )
+        });
+        let expect = (params.codec == CODEC_ID_FLAC).then_some(0);
         let id = track.id;
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
@@ -85,6 +113,8 @@ impl Reader {
             decoder,
             track: id,
             info,
+            unit,
+            expect,
             pending: Vec::new(),
             used: 0,
             done: false,
@@ -111,6 +141,28 @@ impl Reader {
         Ok(got)
     }
 
+    /// How many frames there are, without decoding them.
+    fn count(mut self) -> Result<u64, String> {
+        let mut n = 0;
+        loop {
+            match self.format.next_packet() {
+                Ok(Some(p)) if p.track_id == self.track => n += self.frames(p.dur.get()),
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(n),
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(n)
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    /// Time stamp units as frames.
+    fn frames(&self, units: u64) -> u64 {
+        let (num, den) = self.unit;
+        (u128::from(units) * u128::from(num) / u128::from(den.max(1))) as u64
+    }
+
     /// Decode the next packet; false at the end.
     fn next(&mut self) -> Result<bool, String> {
         while !self.done {
@@ -129,6 +181,18 @@ impl Reader {
             if packet.track_id != self.track {
                 continue;
             }
+            let dur = self.frames(packet.dur.get());
+            // Frames that are missing before this packet: silence, so that
+            // the rest stays where it is.
+            let mut gap = 0;
+            if let Some(want) = self.expect {
+                let at = self.frames(u64::try_from(packet.pts.get()).unwrap_or(0));
+                gap = at.saturating_sub(want);
+                if gap > MAX_GAP_SECS * u64::from(self.info.rate) {
+                    gap = 0;
+                }
+                self.expect = Some(at + dur);
+            }
             match self.decoder.decode(&packet) {
                 Ok(buf) => {
                     let ch = buf.spec().channels().count();
@@ -138,9 +202,10 @@ impl Reader {
                     if ch != self.info.channels || ch == 0 {
                         return Err("the number of channels changes in the file".into());
                     }
+                    let gap = gap as usize * ch;
                     self.pending.clear();
-                    self.pending.resize(buf.samples_interleaved(), 0.0);
-                    buf.copy_to_slice_interleaved(&mut self.pending[..]);
+                    self.pending.resize(gap + buf.samples_interleaved(), 0.0);
+                    buf.copy_to_slice_interleaved(&mut self.pending[gap..]);
                     for s in &mut self.pending {
                         if !s.is_finite() {
                             *s = 0.0;
@@ -151,12 +216,40 @@ impl Reader {
                         return Ok(true);
                     }
                 }
-                // A damaged packet: skip it, as players do.
-                Err(Error::DecodeError(_)) => {}
+                // A damaged packet (the decoder may also run out of its
+                // data): silence for as long as it would have lasted.
+                Err(Error::DecodeError(_) | Error::IoError(_)) => {
+                    self.pending.clear();
+                    let n = (gap + dur) as usize * self.info.channels;
+                    self.pending.resize(n, 0.0);
+                    self.used = 0;
+                    if n > 0 {
+                        return Ok(true);
+                    }
+                }
                 Err(e) => return Err(e.to_string()),
             }
         }
         Ok(false)
+    }
+}
+
+/// Files whose length follows from their size.
+fn is_pcm(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["wav", "wave", "aif", "aiff"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
+}
+
+/// Frames in the file, at its own rate.
+pub fn frames(path: &Path) -> Result<(u64, u32), String> {
+    let r = Reader::open(path)?;
+    let rate = r.info.rate;
+    match r.info.frames {
+        Some(n) => Ok((n, rate)),
+        None => r.count().map(|n| (n, rate)),
     }
 }
 
@@ -178,9 +271,8 @@ impl Stream {
         let mut reader = Reader::open(path)?;
         // Some files only say how many channels they have once decoded.
         if reader.info.channels == 0 {
-            let mut probe = Vec::new();
-            reader.read(1, &mut probe)?;
-            reader.pending.splice(0..0, probe);
+            reader.read(1, &mut Vec::new())?;
+            // Not taken yet: the first frame is still in `pending`.
             reader.used = 0;
         }
         let channels = reader.info.channels.max(1);

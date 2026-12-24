@@ -67,6 +67,8 @@ pub struct App {
     pub importing: Option<crate::app_import::Importing>,
     /// The NDI name being typed.
     pub(crate) ndi_name: Option<String>,
+    /// NDI settings the engine may not have answered yet.
+    pub(crate) ndi_sent: Option<(mae_core::ipc::NdiSettings, Instant)>,
     pub(crate) about_open: bool,
     pub displays: Vec<crate::app_screen::Disp>,
     pub(crate) displays_at: Option<std::time::Instant>,
@@ -103,6 +105,8 @@ pub struct App {
     /// The engine does not have the latest edit yet.
     load_at: Option<Instant>,
     undo: Vec<Show>,
+    /// What was undone, until the next edit.
+    redo: Vec<Show>,
     undo_at: Option<Instant>,
     /// File dialogs (off in tests).
     pub dialogs: bool,
@@ -157,6 +161,8 @@ impl App {
             seen_selected: None,
             load_at: None,
             undo: Vec::new(),
+            redo: Vec::new(),
+            ndi_sent: None,
             undo_at: None,
             dialogs: true,
             ask: None,
@@ -175,9 +181,11 @@ impl App {
 
     // -------------------------------------------------------------- show
 
-    pub fn create(&mut self, path: &Path) {
-        if !self.close_show() {
-            return;
+    /// False: the show that was open stays (the message says why).
+    pub fn create(&mut self, path: &Path) -> bool {
+        // The open show first: the new one may replace its file.
+        if self.busy() || !self.save() {
+            return false;
         }
         // "Tour 1.5" must not lose its ".5".
         let path = match path.extension() {
@@ -196,18 +204,28 @@ impl App {
                 .unwrap_or_default(),
             ..Show::default()
         };
-        match file::save(&show, &path) {
-            Ok(()) => self.set_doc(show, path),
-            Err(e) => self.say(format!("Could not create the show: {e}"), theme::ERROR),
+        if let Err(e) = file::save(&show, &path) {
+            self.say(format!("Could not create the show: {e}"), theme::ERROR);
+            return false;
         }
+        let ok = self.close_show();
+        if ok {
+            self.set_doc(show, path);
+        }
+        ok
     }
 
     pub fn open(&mut self, path: &Path) {
-        if !self.close_show() {
+        // Saved first: it may be the same file. Read before the open show is
+        // closed: it stays if this one cannot be opened.
+        if self.busy() || !self.save() {
             return;
         }
         match file::load(path) {
             Ok(show) => {
+                if !self.close_show() {
+                    return;
+                }
                 if let Err(e) = file::backup(path) {
                     tracing::warn!("backup: {e}");
                 }
@@ -228,6 +246,9 @@ impl App {
         self.mode = Mode::Edit;
         self.edit = show.songs.first().map(|s| s.id);
         self.undo.clear();
+        self.redo.clear();
+        self.cursor.clear();
+        self.taps.clear();
         self.undo_at = None;
         self.load_at = Some(Instant::now());
         self.doc = Some(Doc {
@@ -252,8 +273,7 @@ impl App {
             .set_file_name(format!("New show.{}", file::EXTENSION))
             .save_file()
         {
-            self.create(&p);
-            if self.doc.is_some() {
+            if self.create(&p) {
                 self.start_setup();
             }
         }
@@ -293,10 +313,21 @@ impl App {
         }
     }
 
+    /// The timecode runs a song: no other show now.
+    fn busy(&mut self) -> bool {
+        let busy = self.doc.is_some() && self.status.playing.is_some();
+        if busy {
+            self.say(
+                "The timecode is running a song: stop it there first".into(),
+                theme::WARN,
+            );
+        }
+        busy
+    }
+
     /// False (and the show stays open) when it could not be saved.
     fn close_show(&mut self) -> bool {
-        if self.doc.is_some() && self.status.playing.is_some() {
-            self.say("Stop the song first".into(), theme::WARN);
+        if self.busy() {
             return false;
         }
         let ok = self.save();
@@ -308,6 +339,7 @@ impl App {
             });
         }
         if ok {
+            self.stop_detect();
             self.doc = None;
             self.mode = Mode::Edit;
             self.finish_setup();
@@ -395,13 +427,28 @@ impl App {
                 self.undo.remove(0);
             }
         }
+        self.redo.clear();
         self.undo_at = Some(Instant::now());
     }
 
     pub fn undo(&mut self) {
-        let (Some(doc), Some(show)) = (&mut self.doc, self.undo.pop()) else {
+        let (Some(doc), Some(show)) = (&self.doc, self.undo.pop()) else {
             return;
         };
+        self.redo.push(doc.show.clone());
+        self.back_to(show);
+    }
+
+    pub fn redo(&mut self) {
+        let (Some(doc), Some(show)) = (&self.doc, self.redo.pop()) else {
+            return;
+        };
+        self.undo.push(doc.show.clone());
+        self.back_to(show);
+    }
+
+    fn back_to(&mut self, show: Show) {
+        let Some(doc) = &mut self.doc else { return };
         doc.show = show;
         doc.dirty = true;
         doc.changed = Instant::now();
@@ -456,6 +503,13 @@ impl App {
         if let Some(l) = &self.link {
             let (status, at) = l.status_at();
             self.status = status;
+            // Not back to the old value while the engine answers.
+            match &self.ndi_sent {
+                Some((s, t)) if t.elapsed() < Duration::from_millis(500) => {
+                    self.status.ndi.settings = s.clone();
+                }
+                _ => self.ndi_sent = None,
+            }
             self.clock.observe(self.status.playing.as_ref(), at);
             self.preview_seen = self.status.preview.map(|p| (p, at));
         }
@@ -469,11 +523,21 @@ impl App {
             self.keys(ctx);
         }
         // A text field undoes its own typing.
-        if editable
-            && ctx.memory(|m| m.focused().is_none())
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
-        {
-            self.undo();
+        if editable && ctx.memory(|m| m.focused().is_none()) {
+            let cmd = egui::Modifiers::COMMAND;
+            // With Shift first: the plain shortcut takes it too.
+            let (redo, undo) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(cmd | egui::Modifiers::SHIFT, egui::Key::Z)
+                        || i.consume_key(cmd, egui::Key::Y),
+                    i.consume_key(cmd, egui::Key::Z),
+                )
+            });
+            if redo {
+                self.redo();
+            } else if undo {
+                self.undo();
+            }
         }
         if let Some(t) = self.load_at {
             match LOAD_AFTER.checked_sub(t.elapsed()) {
@@ -670,6 +734,8 @@ impl App {
                             if self.preview_seen.is_some() {
                                 self.send(ToEngine::PreviewStop);
                             }
+                            // Nothing changes the show from here on.
+                            self.stop_detect();
                             self.export = None;
                             self.mode = Mode::Show;
                             self.audio = None;
@@ -744,6 +810,9 @@ impl App {
         ui.separator();
         if item(ui, "Undo", "Cmd/Ctrl+Z") {
             self.undo();
+        }
+        if item(ui, "Redo", "Cmd/Ctrl+Shift+Z") {
+            self.redo();
         }
         ui.separator();
         if item(ui, "Close show", "") {
@@ -828,7 +897,7 @@ impl App {
             ui.set_width(340.0);
             ui.heading(text);
             if ask == Ask::Quit {
-                ui.label("Click and cues stop for everyone.");
+                ui.label("The conductor screens go black and stop following the timecode.");
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {

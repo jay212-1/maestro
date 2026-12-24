@@ -19,6 +19,8 @@ const MAX_SECS: f64 = 1800.0;
 /// A detection running.
 pub(crate) struct TempoJob {
     pub(crate) song: Id,
+    /// The show it is in: ids are only unique there.
+    show: PathBuf,
     cancel: Arc<AtomicBool>,
     /// 0..1 as f32 bits.
     progress: Arc<AtomicU32>,
@@ -220,6 +222,11 @@ impl App {
             return;
         };
         let (sources, mode) = sources(song, &dir);
+        let show = self
+            .doc
+            .as_ref()
+            .map(|d| d.path.clone())
+            .unwrap_or_default();
         if sources.is_empty() {
             self.say("Add the song's audio first".into(), theme::WARN);
             return;
@@ -238,6 +245,7 @@ impl App {
             Ok(_) => {
                 self.tempo_job = Some(TempoJob {
                     song: song.id,
+                    show,
                     cancel,
                     progress,
                     rx,
@@ -268,14 +276,16 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err("the detection stopped".into()),
         };
-        let id = job.song;
+        let (id, show) = (job.song, job.show.clone());
         self.tempo_job = None;
         let found = match r {
             Ok(f) => f,
             Err(e) if e.is_empty() => return,
             Err(e) => return self.say(format!("Tempo not found: {e}"), theme::ERROR),
         };
-        let Some(doc) = &mut self.doc else { return };
+        let Some(doc) = self.doc.as_mut().filter(|d| d.path == show) else {
+            return;
+        };
         let before = doc.show.clone();
         let Some(song) = doc.show.songs.iter_mut().find(|s| s.id == id) else {
             return;

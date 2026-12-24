@@ -38,8 +38,9 @@ pub struct Shared {
     /// Per bus: a bit for every output it goes to, and its level.
     outs: [AtomicU64; 2],
     gains: [AtomicU32; 2],
-    /// Frames of the stream played.
+    /// Frames of the stream played, and which stream (counted from 1).
     streamed: AtomicU64,
+    stream: AtomicU64,
 }
 
 /// The control side.
@@ -47,6 +48,8 @@ pub struct Controller {
     tx: Producer<Cmd>,
     trash: Consumer<Arc<Score>>,
     streams: Consumer<Consumer<f32>>,
+    /// Streams sent.
+    sent: u64,
     shared: Arc<Shared>,
 }
 
@@ -95,7 +98,9 @@ impl Controller {
     /// Play a preview: interleaved stereo frames as they come.
     pub fn stream(&mut self, c: Consumer<f32>) -> bool {
         self.clean();
-        self.tx.push(Cmd::Stream(c)).is_ok()
+        let ok = self.tx.push(Cmd::Stream(c)).is_ok();
+        self.sent += u64::from(ok);
+        ok
     }
 
     pub fn end_stream(&mut self) -> bool {
@@ -105,7 +110,11 @@ impl Controller {
 
     /// Frames of the current stream played.
     pub fn streamed(&self) -> u64 {
-        self.shared.streamed.load(Relaxed)
+        // Not those of the one before, until the audio thread has this one.
+        match self.shared.stream.load(Ordering::Acquire) == self.sent {
+            true => self.shared.streamed.load(Relaxed),
+            false => 0,
+        }
     }
 
     /// Free what the audio thread is done with.
@@ -154,6 +163,7 @@ pub struct Renderer {
     streams: Producer<Consumer<f32>>,
     stream: Option<Consumer<f32>>,
     streamed: u64,
+    stream_no: u64,
     shared: Arc<Shared>,
     clock: u64,
     fade: f32,
@@ -178,12 +188,14 @@ pub fn pair(rate: u32) -> (Controller, Renderer) {
         outs: [AtomicU64::new(0), AtomicU64::new(0)],
         gains: [AtomicU32::new(0), AtomicU32::new(0)],
         streamed: AtomicU64::new(0),
+        stream: AtomicU64::new(0),
     });
     (
         Controller {
             tx,
             trash: back,
             streams: streams_back,
+            sent: 0,
             shared: shared.clone(),
         },
         Renderer {
@@ -192,6 +204,7 @@ pub fn pair(rate: u32) -> (Controller, Renderer) {
             streams,
             stream: None,
             streamed: 0,
+            stream_no: 0,
             shared,
             clock: 0,
             fade: 1.0 / (FADE_SECS * rate as f32),
@@ -227,6 +240,7 @@ impl Renderer {
                     self.drop_stream();
                     self.stream = Some(c);
                     self.streamed = 0;
+                    self.stream_no += 1;
                 }
                 Cmd::EndStream => self.drop_stream(),
                 Cmd::Stop => self.fade_out(cur),
@@ -253,6 +267,7 @@ impl Renderer {
         }
         self.shared.clock.store(self.clock, Relaxed);
         self.shared.streamed.store(self.streamed, Relaxed);
+        self.shared.stream.store(self.stream_no, Ordering::Release);
     }
 
     /// The preview, on the first two outputs (one: both on it).
