@@ -2,8 +2,11 @@
 //! beside the window), and where bar 1 is in them.
 
 use crate::app::App;
+use crate::look;
 use crate::theme;
-use egui::{Checkbox, ComboBox, DragValue, Grid, RichText, TextEdit, Ui};
+use crate::ui_buttons::{button, Icon};
+use crate::ui_kit::meta;
+use egui::{Checkbox, ComboBox, DragValue, Grid, TextEdit, Ui};
 use mae_core::show::{Id, Song, Stem, TempoMode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -376,12 +379,11 @@ pub(crate) fn stems_card(
     acts: &mut Vec<StemAct>,
 ) {
     if song.stems.is_empty() {
-        ui.label(
-            RichText::new(
-                "No audio yet. Add the song's recording or its stems (or drop the files here) \
-                 to line the click up with it and to export it for the playback rig.",
-            )
-            .color(theme::MUTED),
+        look::empty(
+            ui,
+            Icon::Music,
+            "No audio yet. Add the song's recording or its stems (or drop the files here) \
+             to line the click up with it and to export it for the playback rig.",
         );
     } else {
         let analyze = song.analyze;
@@ -400,7 +402,7 @@ pub(crate) fn stems_card(
                     "Tempo from",
                     "",
                 ] {
-                    ui.label(RichText::new(h).color(theme::MUTED));
+                    ui.label(meta(h));
                 }
                 ui.end_row();
                 for (i, s) in song.stems.iter_mut().enumerate() {
@@ -478,24 +480,26 @@ pub(crate) fn stems_card(
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.button("Add audio files ...").clicked() {
+        if ui
+            .add(button(Icon::Plus, "Add audio files").small())
+            .clicked()
+        {
             acts.push(StemAct::Add);
         }
         ui.add_space(8.0);
         match detecting {
             Some(p) => {
-                ui.add(
-                    egui::ProgressBar::new(p)
-                        .desired_width(120.0)
-                        .show_percentage(),
-                );
-                if ui.button("Stop").clicked() {
+                look::progress(ui, p, 150.0);
+                if ui.add(button(Icon::Stop, "Stop").small()).clicked() {
                     acts.push(StemAct::StopDetect);
                 }
             }
             None => {
                 if ui
-                    .add_enabled(!song.stems.is_empty(), egui::Button::new("Detect tempo"))
+                    .add_enabled(
+                        !song.stems.is_empty(),
+                        button(Icon::Pulse, "Detect tempo").small(),
+                    )
                     .on_hover_text(
                         "Finds the beats, tempo changes, time signature and bar 1 in the \
                          audio chosen under Tempo from. A file with the role Click gives an \
@@ -507,7 +511,8 @@ pub(crate) fn stems_card(
                 }
             }
         }
-        ui.add_space(16.0);
+    });
+    ui.horizontal(|ui| {
         ui.label("Bar 1 at");
         match song.mode {
             TempoMode::Grid => {
@@ -541,7 +546,7 @@ pub(crate) fn stems_card(
 
 fn acts_remove(ui: &mut Ui, s: &Stem, acts: &mut Vec<StemAct>) {
     if ui
-        .small_button("Remove")
+        .add(look::remove(Icon::Trash, "Remove"))
         .on_hover_text("Takes it out of the song; the file stays")
         .clicked()
     {

@@ -6,7 +6,10 @@
 //! one (a status can only arrive late, never early).
 
 use crate::app::App;
+use crate::look;
 use crate::theme;
+use crate::ui_buttons::Icon;
+use crate::ui_kit::{meta, sp};
 use egui::{ComboBox, DragValue, RichText, Ui};
 use mae_core::ipc::{ToEngine, NDI_MAX, NDI_MIN, NDI_RATES, NDI_SIZES};
 use mae_core::show::{Screen, Show, Song};
@@ -304,7 +307,7 @@ impl App {
         .response
         .on_hover_text("NDI receivers and video mixers usually need 1–3 frames.");
         if let Some((text, color)) = self.ndi_line() {
-            ui.colored_label(color, text);
+            ui.horizontal(|ui| look::state(ui, color, &text));
         } else {
             ui.horizontal(|ui| {
                 ui.label(
@@ -370,19 +373,14 @@ impl App {
         if !self.screen_open {
             return;
         }
-        let mut open = true;
-        egui::Window::new("Conductor screen")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(460.0)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                ui.label("These settings belong to this computer. What the screen shows is set in the show settings.");
-                ui.add_space(6.0);
-                self.screen_and_ndi(ui);
-            });
+        let open = look::dialog(ctx, Icon::Screen, "Monitor and NDI", 500.0, |ui| {
+            ui.label(meta(
+                "These settings belong to this computer. What the screen shows is set in the \
+                 show settings.",
+            ));
+            ui.add_space(sp::S);
+            self.screen_and_ndi(ui);
+        });
         if !open {
             self.screen_open = false;
         }
@@ -409,10 +407,13 @@ impl App {
                 }
             });
         if self.displays.iter().filter(|d| !d.here).count() == 0 {
-            ui.colored_label(
-                theme::WARN,
-                "Only one monitor: the screen would cover this window.",
-            );
+            ui.horizontal(|ui| {
+                look::state(
+                    ui,
+                    theme::WARN,
+                    "Only one monitor: the screen would cover this window.",
+                )
+            });
         }
         ui.horizontal(|ui| {
             ui.label("The monitor shows the picture late by");
@@ -426,8 +427,7 @@ impl App {
         .on_hover_text(
             "The screen is drawn this much ahead. Projectors and TVs often need 20–100 ms.",
         );
-        ui.add_space(8.0);
-        ui.separator();
+        look::section(ui, "Over the network");
         self.ndi_settings(ui);
         if s != self.settings.screen {
             self.settings.screen = s;
@@ -496,7 +496,7 @@ fn item(ui: &mut Ui, name: &str, item: &mut mae_core::show::Item) {
 
 /// In the show settings.
 pub(crate) fn show_screen(ui: &mut Ui, show: &mut Show) {
-    ui.label(RichText::new("During songs:").color(theme::MUTED));
+    ui.label(meta("During songs"));
     let s = &mut show.screen;
     egui::Grid::new("screen_items")
         .num_columns(3)
@@ -530,20 +530,22 @@ pub(crate) fn show_screen(ui: &mut Ui, show: &mut Show) {
         .map(|s| song_preview(s, show.screen))
         .unwrap_or_default();
     ui.horizontal(|ui| {
-        preview(ui, &scene, 400.0);
-        ui.add_space(12.0);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(300.0, 225.0), egui::Sense::hover());
+        // 16:9 and 4:3 at the same height, as large as the page has room for.
+        let h = ((ui.available_width() - 12.0) / (16.0 / 9.0 + 4.0 / 3.0)).clamp(90.0, 225.0);
+        preview(ui, &scene, h * 16.0 / 9.0);
+        let (r, _) = ui.allocate_exact_size(egui::vec2(h * 4.0 / 3.0, h), egui::Sense::hover());
         mae_view::paint(ui.painter(), r, &scene);
     });
 }
 
 /// The editor of a text entry.
 pub(crate) fn text_entry(ui: &mut Ui, song: &mut Song) {
-    let l = ui.label("Name in the setlist");
+    look::section(ui, "Text entry");
+    let l = ui.label(meta("Name in the setlist"));
     ui.add(egui::TextEdit::singleline(&mut song.title).desired_width(420.0))
         .labelled_by(l.id);
-    ui.add_space(8.0);
-    let l = ui.label("Text on the conductor screen");
+    ui.add_space(sp::S);
+    let l = ui.label(meta("Text on the conductor screen"));
     ui.add(
         egui::TextEdit::multiline(&mut song.text)
             .desired_width(420.0)

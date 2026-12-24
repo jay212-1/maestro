@@ -15,6 +15,7 @@ mod app_stems;
 mod app_sync;
 mod app_tempo;
 mod app_timeline;
+mod look;
 pub mod ndi;
 mod open_files;
 mod platform;
@@ -22,6 +23,7 @@ mod say;
 pub mod settings;
 pub mod suite_status;
 pub mod theme;
+pub mod ui_buttons;
 pub mod ui_kit;
 
 pub use app::{App, Mode};

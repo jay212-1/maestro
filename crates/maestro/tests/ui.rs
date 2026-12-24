@@ -1053,6 +1053,80 @@ fn click_tracks_are_exported() {
     assert!(summary.contains(&format!("TC {}", starts[2])), "{summary}");
 }
 
+/// The song page and its windows in the smallest window: everything can be reached.
+#[test]
+fn the_song_page_fits_the_smallest_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_sized(maestro::MIN_SIZE[0], maestro::MIN_SIZE[1]);
+    concert(&mut h, dir.path());
+    sound(&dir.path().join("Audio/Train.wav"), 3, true);
+    h.state_mut()
+        .add_stems(vec![dir.path().join("Audio/Train.wav")]);
+    for _ in 0..20 {
+        settle(&mut h);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let window = h.ctx.content_rect();
+    shot(&mut h, "small-song");
+    for (label, name) in [
+        ("Add audio files", "small-song-audio"),
+        ("Add tempo change", "small-song-tempo"),
+        ("Add cue", "small-song-cues"),
+    ] {
+        h.get_by_label(label).scroll_to_me();
+        settle(&mut h);
+        shot(&mut h, name);
+        assert!(
+            window.contains_rect(h.get_by_label(label).rect()),
+            "{label}"
+        );
+    }
+    // The end of a row, which is wider than the page.
+    let last = |h: &Harness<'static, App>| {
+        let r = h.get_all_by_label("Remove cue").last().unwrap().rect();
+        r
+    };
+    h.get_all_by_label("Remove cue")
+        .last()
+        .unwrap()
+        .scroll_to_me();
+    settle(&mut h);
+    assert!(window.contains_rect(last(&h)), "{:?}", last(&h));
+    h.state_mut().toggle_export();
+    settle(&mut h);
+    shot(&mut h, "small-export");
+    h.get_by_label("Export files").scroll_to_me();
+    settle(&mut h);
+    shot(&mut h, "small-export-end");
+    assert!(window.contains_rect(h.get_by_label("Export files").rect()));
+}
+
+/// The longest song there can be, with many cues, does not make the window slow.
+#[test]
+fn a_very_long_song_stays_fluent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    concert(&mut h, dir.path());
+    let song = &mut h.state_mut().doc.as_mut().unwrap().show.songs[1];
+    song.bars = mae_core::show::MAX_BARS;
+    song.cues = (0..200)
+        .map(|i| Cue {
+            bar: 1 + i * 19,
+            text: format!("Cue {i}"),
+            ..Cue::default()
+        })
+        .collect();
+    settle(&mut h);
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        h.step();
+    }
+    let one = t.elapsed() / 20;
+    println!("a frame: {one:?}");
+    // Unoptimized and beside other tests; a release build takes a fraction.
+    assert!(one < Duration::from_millis(400), "{one:?}");
+}
+
 /// What the screen reader sees: text, its rectangle in points, whether it is a label.
 fn drawn(h: &Harness<'static, App>, scale: f32) -> Vec<(String, egui::Rect, bool)> {
     use egui_kittest::kittest::NodeT;

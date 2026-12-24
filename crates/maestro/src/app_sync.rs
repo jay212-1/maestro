@@ -2,7 +2,10 @@
 //! settings of this computer, and what the timecode does now.
 
 use crate::app::App;
+use crate::look;
 use crate::theme;
+use crate::ui_buttons::{button, Icon};
+use crate::ui_kit::{meta, sp};
 use egui::{Color32, ComboBox, DragValue, RichText, TextEdit, Ui};
 use mae_core::ipc::{Device, SyncSettings, TcSource, ToEngine};
 use mae_core::show::{FrameRate, Song, Timecode};
@@ -131,19 +134,19 @@ impl App {
         if self.sync.is_none() {
             return;
         }
-        let mut open = true;
-        egui::Window::new("Timecode")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(520.0)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                ui.label("These settings belong to this computer, not to the show.");
-                ui.add_space(6.0);
+        let open = look::dialog(
+            ctx,
+            Icon::Clock,
+            "Where the timecode comes from",
+            580.0,
+            |ui| {
+                ui.label(meta(
+                    "These settings belong to this computer, not to the show.",
+                ));
+                ui.add_space(sp::S);
                 self.sync_settings(ui);
-            });
+            },
+        );
         if !open {
             self.sync = None;
         }
@@ -159,38 +162,53 @@ impl App {
         let before = w.s.clone();
         let tc = &self.status.tc;
         ui.horizontal(|ui| {
-            ui.label("Timecode from");
             for s in TcSource::ALL {
-                ui.selectable_value(&mut w.s.source, s, s.label());
+                let icon = match s {
+                    TcSource::Off => Icon::Power,
+                    TcSource::Mtc => Icon::Network,
+                    TcSource::Ltc => Icon::Sound,
+                };
+                look::choice(ui, &mut w.s.source, s, icon, s.label());
             }
         });
+        ui.add_space(sp::S);
         match w.s.source {
-            TcSource::Off => {}
+            TcSource::Off => look::empty(
+                ui,
+                Icon::Clock,
+                "The conductor screens wait until a timecode is chosen here.",
+            ),
             TcSource::Mtc => mtc(ui, &mut w.s, tc),
             TcSource::Ltc => ltc(ui, w),
         }
         if w.s.source != TcSource::Off {
-            ui.horizontal(|ui| {
-                ui.label("Screens go on by themselves for");
-                ui.add(
-                    DragValue::new(&mut w.s.freewheel_ms)
-                        .range(0..=10_000)
-                        .speed(10)
-                        .suffix(" ms"),
-                );
-                ui.add_space(12.0);
-                ui.label("Timecode arrives late by");
-                ui.add(
-                    DragValue::new(&mut w.s.latency_ms)
-                        .range(-500..=500)
-                        .suffix(" ms"),
-                );
-            });
+            ui.add_space(sp::S);
+            egui::Grid::new("tc timing")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Screens go on by themselves for");
+                    ui.add(
+                        DragValue::new(&mut w.s.freewheel_ms)
+                            .range(0..=10_000)
+                            .speed(10)
+                            .suffix(" ms"),
+                    )
+                    .on_hover_text("When the timecode is lost during a song");
+                    ui.end_row();
+                    ui.label("Timecode arrives late by");
+                    ui.add(
+                        DragValue::new(&mut w.s.latency_ms)
+                            .range(-500..=500)
+                            .suffix(" ms"),
+                    );
+                    ui.end_row();
+                });
             if !tc.input.is_empty() {
                 ui.label(RichText::new(&tc.input).color(theme::MUTED));
             }
             if let Some(e) = &tc.error {
-                ui.colored_label(theme::ERROR, e);
+                ui.horizontal(|ui| look::state(ui, theme::ERROR, e));
             }
         }
         let s = w.s.clone();
@@ -218,7 +236,7 @@ fn mtc(ui: &mut Ui, s: &mut SyncSettings, tc: &mae_core::ipc::TcInfo) {
             ui.label(format!("{name}  ({addr})"));
             let on = s.connect_to.contains(addr);
             if ui
-                .add_enabled(!on, egui::Button::new("Connect").small())
+                .add_enabled(!on, button(Icon::Link, "Connect").small())
                 .clicked()
             {
                 s.connect_to.push(addr.clone());
@@ -229,7 +247,8 @@ fn mtc(ui: &mut Ui, s: &mut SyncSettings, tc: &mae_core::ipc::TcInfo) {
     for (i, a) in s.connect_to.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.label(format!("Connecting to {a}"));
-            if ui.small_button("Remove").clicked() {
+            let b = look::remove(Icon::Close, "Remove connection");
+            if ui.add(b).clicked() {
                 drop = Some(i);
             }
         });
@@ -247,7 +266,7 @@ fn mtc(ui: &mut Ui, s: &mut SyncSettings, tc: &mae_core::ipc::TcInfo) {
     } else {
         theme::OK
     };
-    ui.colored_label(color, format!("Connected: {peers}"));
+    ui.horizontal(|ui| look::state(ui, color, &format!("Connected: {peers}")));
 }
 
 fn ltc(ui: &mut Ui, w: &mut SyncWindow) {

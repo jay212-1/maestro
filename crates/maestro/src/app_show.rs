@@ -4,7 +4,11 @@
 
 use crate::app::{App, Mode};
 use crate::app_edit::mmss;
+use crate::app_edit::{setlist_row, RowState};
+use crate::look;
 use crate::theme;
+use crate::ui_buttons::{button, paint, Icon};
+use crate::ui_kit::{c, sp};
 use egui::{Align, Color32, Layout, RichText, ScrollArea, Ui};
 use mae_core::ipc::{TcSource, ToEngine};
 use mae_core::show::Song;
@@ -22,6 +26,12 @@ fn title(s: Option<&Song>) -> String {
         Some(s) => s.title.clone(),
         None => String::new(),
     }
+}
+
+/// A large symbol over the words of a waiting page.
+fn sign(ui: &mut Ui, icon: Icon, size: f32, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    paint(ui.painter(), r, icon, color);
 }
 
 impl App {
@@ -97,31 +107,31 @@ impl App {
     }
 
     pub(crate) fn setlist_show(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Setlist").small().color(theme::MUTED));
         let playing = self.status.playing.as_ref().map(|p| p.song);
         let selected = self.status.selected;
         let mut pick = None;
         let Some(doc) = &self.doc else { return };
+        let rate = doc.show.rate;
+        let lengths = &mut self.lengths;
+        look::section(ui, "Setlist");
+        if doc.show.songs.is_empty() {
+            look::empty(ui, Icon::List, "Empty. Songs are added in EDIT.");
+        }
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             for (i, s) in doc.show.songs.iter().enumerate() {
-                let on = selected == Some(s.id);
-                let mut t =
-                    RichText::new(format!("{}  {}", s.number_at(i), title(Some(s)))).size(16.0);
-                if s.is_text() {
-                    t = t.italics().color(theme::MUTED);
-                }
-                if playing == Some(s.id) {
-                    t = t.color(theme::OK).strong();
-                }
-                let b = egui::Button::selectable(on, t).truncate();
-                let size = egui::vec2(ui.available_width(), 34.0);
-                let left = Layout::left_to_right(Align::Center).with_main_justify(true);
-                let left = left.with_main_align(Align::Min);
-                let r = ui.allocate_ui_with_layout(size, left, |ui| ui.add(b)).inner;
+                let len = crate::app_edit::length_of(lengths, s);
+                let (line, len) = crate::app_timeline::setlist_line(s, len, rate);
+                let st = RowState {
+                    on: selected == Some(s.id),
+                    playing: playing == Some(s.id),
+                    large: true,
+                };
+                let r = setlist_row(ui, i, s, (&line, &len), st);
                 if r.clicked() {
                     pick = Some(s.id);
                 }
-                if on && self.seen_selected != selected {
+                if st.on && self.seen_selected != selected {
                     r.scroll_to_me(Some(Align::Center));
                 }
             }
@@ -157,12 +167,13 @@ impl App {
         ui.horizontal(|ui| {
             if big {
                 let full = ui.available_width();
-                for (t, step) in [("Previous", ToEngine::Previous), ("Next", ToEngine::Next)] {
-                    let b =
-                        egui::Button::new(RichText::new(t).size(20.0).strong()).fill(theme::CARD);
+                for (icon, t, step) in [
+                    (Icon::Previous, "Previous", ToEngine::Previous),
+                    (Icon::Next, "Next", ToEngine::Next),
+                ] {
+                    let b = button(icon, t).large().height(56.0).min_width(full * 0.13);
                     let hit = ui
-                        .add_enabled_ui(ready, |ui| ui.add_sized([full * 0.13, 56.0], b))
-                        .inner
+                        .add_enabled(ready, b)
                         .on_hover_text("The entry the screens show while no song runs (texts)")
                         .clicked();
                     if hit {
@@ -173,6 +184,9 @@ impl App {
             }
             let (text, color) = self.tc_text();
             if big {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                crate::ui_kit::status_mark(ui.painter(), r, look::status_of(color));
+                ui.add_space(sp::XS);
                 ui.label(
                     RichText::new(text)
                         .size(22.0)
@@ -182,12 +196,7 @@ impl App {
                 );
             } else {
                 // EDIT: a status mark, the words as text, only the timecode digits monospace.
-                let s = match color {
-                    c if c == theme::OK => crate::ui_kit::Status::Ok,
-                    c if c == theme::WARN => crate::ui_kit::Status::Warn,
-                    c if c == theme::ERROR => crate::ui_kit::Status::Error,
-                    _ => crate::ui_kit::Status::Off,
-                };
+                let s = look::status_of(color);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 crate::ui_kit::status_mark(ui.painter(), r, s);
                 match text.strip_prefix("TC ") {
@@ -211,14 +220,17 @@ impl App {
                     p.bpm,
                     mmss(p.secs)
                 ),
-                None if !big => "Space: listen to the song   Esc: stop listening".into(),
+                None if !big => "Space: listen to the song   ·   Esc: stop".into(),
                 None => String::new(),
             };
             ui.add_space(16.0);
-            ui.label(
-                RichText::new(playing)
-                    .size(if big { 22.0 } else { 14.0 })
-                    .color(theme::MUTED),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(playing)
+                        .size(if big { 22.0 } else { 14.0 })
+                        .color(theme::MUTED),
+                )
+                .truncate(),
             );
         });
     }
@@ -232,6 +244,7 @@ impl App {
         if let (None, Some(s)) = (&self.status.playing, next.filter(|s| s.is_text())) {
             ui.add_space(12.0 * unit);
             ui.vertical_centered(|ui| {
+                sign(ui, Icon::Screen, 7.0 * unit, theme::BRAND);
                 ui.add(big("ON THE SCREEN".into(), 4.0, theme::MUTED));
                 ui.add_space(2.0 * unit);
                 let t = if s.text.trim().is_empty() {
@@ -261,7 +274,10 @@ impl App {
                     TcSource::Off => "TIMECODE IS OFF",
                     _ => "WAITING FOR TIMECODE",
                 };
-                ui.add(big(wait.into(), 4.0, theme::MUTED));
+                let off = self.status.sync.source == TcSource::Off;
+                let ink = if off { theme::WARN } else { theme::MUTED };
+                sign(ui, Icon::Clock, 7.0 * unit, ink);
+                ui.add(big(wait.into(), 4.0, ink));
                 // Where the timecode stands, else what was picked.
                 let next = self.song(self.status.tc.song).or(next);
                 ui.add(big(title(next), 12.0, theme::TEXT));
@@ -298,25 +314,37 @@ impl App {
             };
             ui.add(big(where_, 26.0, ink));
             let n = p.beats_in_bar.max(1);
-            let step = (6.0 * unit).min(ui.available_width() / n as f32);
+            // The bar as blocks, the first one taller: read from afar.
+            let step = (11.0 * unit).min(ui.available_width() / n as f32);
             let (r, _) = ui.allocate_exact_size(
-                egui::vec2(step * n as f32, 5.0 * unit),
+                egui::vec2(step * n as f32, 6.0 * unit),
                 egui::Sense::hover(),
             );
             for b in 1..=n {
-                let x = r.left() + step * (b as f32 - 0.5);
-                let c = match b == p.beat {
+                let x = r.left() + step * (b as f32 - 1.0);
+                let color = match b == p.beat {
                     true if b == 1 => theme::BRAND,
-                    true => theme::TEXT,
-                    false => theme::LINE,
+                    true => c::TEXT_STRONG,
+                    false => c::BG3,
                 };
-                ui.painter()
-                    .circle_filled(egui::pos2(x, r.center().y), step * 0.32, c);
+                let top = if b == 1 {
+                    r.top()
+                } else {
+                    r.top() + 1.6 * unit
+                };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x + step * 0.05, top),
+                        egui::pos2(x + step * 0.95, r.bottom()),
+                    ),
+                    crate::ui_kit::r::S,
+                    color,
+                );
             }
             let what = if count { "Count-in   " } else { "" };
             ui.add(big(format!("{what}{:.1} BPM", p.bpm), 4.0, theme::MUTED));
             ui.add_space(2.0 * unit);
-            ui.add(big(p.cue.clone(), 9.0, theme::ACCENT));
+            ui.add(big(p.cue.clone(), 9.0, theme::BRAND));
             if !p.next_cue.is_empty() {
                 let t = format!("{} in {:.0} s", p.next_cue, p.next_in.max(0.0).ceil());
                 ui.add(big(t, 6.0, theme::WARN));
@@ -325,7 +353,7 @@ impl App {
         if next.is_some_and(|s| s.id != p.song) {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 let t = format!("Next: {}", title(next));
-                ui.label(RichText::new(t).size(16.0).color(theme::WARN));
+                ui.label(RichText::new(t).size(18.0).color(theme::TEXT));
             });
         }
     }

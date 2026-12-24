@@ -2,6 +2,7 @@
 
 use crate::settings::Settings;
 use crate::theme;
+use crate::ui_buttons::{button, Icon, H};
 use egui::{Color32, RichText, ViewportCommand};
 use mae_core::ipc::{AudioSettings, Status, ToEngine};
 use mae_core::show::{Id, Song};
@@ -19,6 +20,8 @@ const LOAD_AFTER: Duration = Duration::from_millis(200);
 const UNDO_STEP: Duration = Duration::from_secs(1);
 const MAX_UNDO: usize = 100;
 const NOTICE: Duration = Duration::from_secs(6);
+/// Something went wrong: longer, so it can be read.
+const PROBLEM: Duration = Duration::from_secs(15);
 
 /// EDIT (prepare) and SHOW (nothing can be changed by accident).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -95,6 +98,8 @@ pub struct App {
     pub(crate) preview_seen: Option<(mae_core::ipc::PreviewAt, Instant)>,
     /// Where listening starts, per song.
     pub(crate) cursor: std::collections::HashMap<Id, f64>,
+    /// Which part of a song the timeline shows.
+    pub(crate) views: std::collections::HashMap<Id, crate::app_timeline::View>,
     /// Levels of the click and of the audio when listening.
     pub(crate) preview_db: (f32, f32),
     /// Finding a song's tempo.
@@ -155,6 +160,7 @@ impl App {
             export_job: None,
             preview_seen: None,
             cursor: Default::default(),
+            views: Default::default(),
             preview_db: (-6.0, 0.0),
             tempo_job: None,
             lengths: Default::default(),
@@ -248,6 +254,7 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.cursor.clear();
+        self.views.clear();
         self.taps.clear();
         self.undo_at = None;
         self.load_at = Some(Instant::now());
@@ -492,7 +499,13 @@ impl App {
     pub(crate) fn notice(&self) -> Option<(&str, Color32)> {
         self.notice
             .as_ref()
-            .filter(|(_, _, at)| at.elapsed() < NOTICE)
+            .filter(|(_, c, at)| {
+                at.elapsed()
+                    < match *c == theme::OK {
+                        true => NOTICE,
+                        false => PROBLEM,
+                    }
+            })
             .map(|(t, c, _)| (t.as_str(), *c))
     }
 
@@ -659,7 +672,7 @@ impl App {
             egui::Panel::left("setlist")
                 .frame(bar(10))
                 .resizable(false)
-                .exact_size(290.0)
+                .exact_size(300.0)
                 .show(ui, |ui| match editing {
                     true => self.setlist_edit(ui),
                     false => self.setlist_show(ui),
@@ -695,39 +708,43 @@ impl App {
         self.import_window(ui.ctx());
         self.screen_window(ui.ctx());
         self.ask_window(ui.ctx());
+        if let Some((text, color)) = self.notice().filter(|_| self.doc.is_some()) {
+            // It hides neither the timecode nor the buttons of the setup.
+            let place = match main {
+                true => (egui::Align2::RIGHT_BOTTOM, -96.0),
+                false => (egui::Align2::RIGHT_TOP, 16.0),
+            };
+            crate::look::toast(ui.ctx(), text, color, place);
+        }
+        if editing {
+            crate::look::focus_ring(ui.ctx());
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let editable = self.mode == Mode::Edit;
+        let narrow = ui.available_width() < 1040.0;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Maestro")
-                    .color(theme::BRAND)
-                    .size(crate::ui_kit::ts::TITLE),
-            );
-            ui.separator();
-            let editable = self.mode == Mode::Edit;
-            ui.add_enabled_ui(editable, |ui| {
-                ui.menu_button("File", |ui| self.file_menu(ui));
-            });
-            if let Some(d) = &self.doc {
-                ui.label(RichText::new(&d.show.name).color(crate::ui_kit::c::TEXT_STRONG));
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if !(narrow && editable) {
+                let (m, _) = ui.allocate_exact_size(egui::Vec2::splat(H), egui::Sense::hover());
+                crate::app_start::maestro_mark(ui.painter(), m);
             }
-            ui.add_space(16.0);
-            for (m, label, hint) in [
-                (Mode::Edit, "Edit", "Prepare the show"),
+            let file = ui.add_enabled(editable, button(Icon::File, "File").quiet());
+            egui::Popup::menu(&file).show(|ui| self.file_menu(ui));
+            ui.add_space(6.0);
+            for (m, icon, label, hint) in [
+                (Mode::Edit, Icon::Edit, "Edit", "Prepare the show"),
                 (
                     Mode::Show,
+                    Icon::Screen,
                     "Show",
                     "During the show: nothing can be changed",
                 ),
             ] {
                 let on = self.mode == m;
-                let (ink, fill) = match on {
-                    true => (theme::ON_BRAND, theme::BRAND),
-                    false => (theme::MUTED, theme::CARD),
-                };
-                let b = egui::Button::new(RichText::new(label).color(ink)).fill(fill);
-                if ui.add(b.selected(on)).on_hover_text(hint).clicked() && !on {
+                let b = button(icon, label).selected(on);
+                if ui.add(b).on_hover_text(hint).clicked() && !on {
                     match m {
                         // Never lock a show whose last edits are not on disk.
                         Mode::Show if self.save() => {
@@ -749,40 +766,81 @@ impl App {
                     }
                 }
             }
-            if editable {
-                ui.add_space(16.0);
-                if ui
-                    .button("Preview output")
-                    .on_hover_text("Where listening in the editor is heard")
-                    .clicked()
-                {
-                    self.audio = match self.audio {
-                        Some(_) => None,
-                        None => Some(self.status.settings.clone()),
-                    };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if editable {
+                    self.tools(ui, narrow);
+                } else {
+                    ui.label(crate::ui_kit::meta("Nothing can be changed here"));
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+                    crate::ui_buttons::paint(ui.painter(), r, Icon::Lock, theme::BRAND);
                 }
-                if ui.button("Screen").clicked() {
-                    self.toggle_screen();
+                let room = ui.available_width() - 20.0;
+                if let Some(d) = self.doc.as_ref().filter(|_| room > 90.0) {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&d.show.name)
+                                    .size(crate::ui_kit::ts::TITLE)
+                                    .color(crate::ui_kit::c::TEXT_STRONG),
+                            )
+                            .truncate(),
+                        );
+                    });
                 }
-                if ui
-                    .button("Export")
-                    .on_hover_text("Click tracks, cues and stems as audio files")
-                    .clicked()
-                {
-                    self.toggle_export();
-                }
-                if ui
-                    .button("Announcements")
-                    .on_hover_text("The announcement files and the spoken count-in")
-                    .clicked()
-                {
-                    self.toggle_files();
-                }
-                if ui.button("Timecode").clicked() {
-                    self.toggle_sync();
-                }
-            }
+            });
         });
+    }
+
+    /// The windows of the editor, from right to left.
+    fn tools(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        let tool = |icon, text: &str, on: bool| {
+            let b = button(icon, text).quiet().selected(on);
+            if narrow {
+                b.small()
+            } else {
+                b
+            }
+        };
+        if ui
+            .add(tool(Icon::Clock, "Timecode", self.sync.is_some()))
+            .on_hover_text("Where the timecode for the conductor screens comes from")
+            .clicked()
+        {
+            self.toggle_sync();
+        }
+        if ui
+            .add(tool(Icon::Screen, "Screen", self.screen_open))
+            .on_hover_text("The monitor and the NDI source of the conductor screen")
+            .clicked()
+        {
+            self.toggle_screen();
+        }
+        if ui
+            .add(tool(Icon::Settings, "Preview output", self.audio.is_some()))
+            .on_hover_text("Where listening in the editor is heard")
+            .clicked()
+        {
+            self.audio = match self.audio {
+                Some(_) => None,
+                None => Some(self.status.settings.clone()),
+            };
+        }
+        if ui
+            .add(tool(Icon::Sound, "Announcements", self.files.is_some()))
+            .on_hover_text("The announcement files and the spoken count-in")
+            .clicked()
+        {
+            self.toggle_files();
+        }
+        if ui
+            .add(tool(Icon::Export, "Export", self.export.is_some()))
+            .on_hover_text("Click tracks, cues and stems as audio files")
+            .clicked()
+        {
+            self.toggle_export();
+        }
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui) {
@@ -833,7 +891,7 @@ impl App {
                     EngineState::Silent => ("Engine not responding", crate::ui_kit::Status::Error),
                     EngineState::Busy => ("Maestro is already open", crate::ui_kit::Status::Warn),
                 };
-                crate::ui_kit::status(ui, color, text, crate::ui_kit::ts::META);
+                crate::look::state(ui, color.color(), text);
                 let n = l.restarts();
                 if n > 0 {
                     ui.label(
@@ -842,8 +900,8 @@ impl App {
                             .color(theme::WARN),
                     );
                 }
+                ui.separator();
             }
-            ui.separator();
             let (text, color) = match self.silent() {
                 Some(e) => (format!("Preview output: {e}"), theme::WARN),
                 None => {
@@ -851,18 +909,13 @@ impl App {
                     (format!("{}  {} Hz", a.device, a.rate), theme::OK)
                 }
             };
-            ui.label(RichText::new(text).small().color(color));
-            if let Some((text, color)) = self.screen_line() {
+            crate::look::state(ui, color, &text);
+            for (text, color) in [self.screen_line(), self.ndi_line(), self.tc_line()]
+                .into_iter()
+                .flatten()
+            {
                 ui.separator();
-                ui.label(RichText::new(text).small().color(color));
-            }
-            if let Some((text, color)) = self.ndi_line() {
-                ui.separator();
-                ui.label(RichText::new(text).small().color(color));
-            }
-            if let Some((text, color)) = self.tc_line() {
-                ui.separator();
-                ui.label(RichText::new(text).small().color(color));
+                crate::look::state(ui, color, &text);
             }
             let w = &self.status.warnings;
             if !w.is_empty() {
@@ -871,16 +924,12 @@ impl App {
                     1 => w[0].clone(),
                     n => format!("{n} warnings"),
                 };
-                ui.label(RichText::new(t).small().color(theme::WARN))
-                    .on_hover_text(w.join("\n"));
+                crate::look::state(ui, theme::WARN, &t).on_hover_text(w.join("\n"));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(d) = &self.doc {
                     let t = if d.dirty { "Not saved yet" } else { "Saved" };
                     ui.label(RichText::new(t).small().color(theme::MUTED));
-                }
-                if let Some((text, color)) = self.notice() {
-                    ui.label(RichText::new(text).small().color(color));
                 }
             });
         });
@@ -888,27 +937,30 @@ impl App {
 
     fn ask_window(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ask else { return };
-        let (text, yes) = match ask {
-            Ask::Edit => ("Leave show mode?", "Leave show mode"),
-            Ask::Quit => ("Quit Maestro?", "Quit Maestro"),
+        let (icon, text, yes) = match ask {
+            Ask::Edit => (Icon::Unlock, "Leave show mode?", "Leave show mode"),
+            Ask::Quit => (Icon::Power, "Quit Maestro?", "Quit Maestro"),
         };
         let mut answer = None;
-        let r = egui::Modal::new(egui::Id::unique("ask")).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.heading(text);
+        let r = crate::look::modal(ctx, "ask").show(ctx, |ui| {
+            ui.set_width(380.0);
+            crate::look::modal_head(ui, icon, text);
+            if ask == Ask::Edit {
+                ui.label("From then on the show can be changed again.");
+            }
             if ask == Ask::Quit {
                 ui.label("The conductor screens go black and stop following the timecode.");
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let stay = match self.mode {
-                    Mode::Show => "Stay in show mode",
-                    Mode::Edit => "Cancel",
+                let (keep, stay) = match self.mode {
+                    Mode::Show => (Icon::Lock, "Stay in show mode"),
+                    Mode::Edit => (Icon::Close, "Cancel"),
                 };
-                if ui.button(stay).clicked() {
+                if ui.add(button(keep, stay)).clicked() {
                     answer = Some(false);
                 }
-                if ui.button(RichText::new(yes).color(theme::ERROR)).clicked() {
+                if ui.add(button(icon, yes).danger()).clicked() {
                     answer = Some(true);
                 }
             });

@@ -4,6 +4,8 @@
 
 use crate::app::App;
 use crate::theme;
+use crate::ui_buttons::{button, paint, Icon};
+use crate::ui_kit::{c as color, mix, r as radius};
 use egui::{pos2, Align, CornerRadius, Frame, Layout, Margin, Rect, RichText, Stroke, Vec2};
 use mae_core::ipc::TcSource;
 
@@ -205,24 +207,7 @@ impl App {
     }
 
     fn setup_footer(&mut self, ui: &mut egui::Ui, step: Step) {
-        let big = |text: &str, primary: bool| {
-            let b = egui::Button::new(
-                RichText::new(text.to_string())
-                    .size(crate::ui_kit::ts::BODY)
-                    .color(if primary {
-                        theme::ON_BRAND
-                    } else {
-                        theme::TEXT
-                    }),
-            )
-            .corner_radius(crate::ui_kit::r::M)
-            .min_size(Vec2::new(130.0, 38.0));
-            if primary {
-                b.fill(theme::BRAND)
-            } else {
-                b
-            }
-        };
+        let big = |icon: Icon, text: &str| button(icon, text).height(38.0).min_width(130.0);
         let w = ui.available_width();
         ui.allocate_ui_with_layout(
             Vec2::new(w, 38.0),
@@ -230,10 +215,7 @@ impl App {
             |ui| {
                 if step != Step::Ready
                     && ui
-                        .add(
-                            egui::Button::new(RichText::new("Skip setup").color(theme::MUTED))
-                                .frame(false),
-                        )
+                        .add(button(Icon::Close, "Skip setup").quiet().height(38.0))
                         .on_hover_text("Go to the show now; set it up later with the buttons above the setlist")
                         .clicked()
                 {
@@ -242,18 +224,18 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     match step.next() {
                         Some(n) => {
-                            if ui.add(big("Next", true)).clicked() {
+                            if ui.add(big(Icon::Right, "Next").primary()).clicked() {
                                 self.setup_step(n);
                             }
                         }
                         None => {
-                            if ui.add(big("Go to the show", true)).clicked() {
+                            if ui.add(big(Icon::Check, "Go to the show").primary()).clicked() {
                                 self.finish_setup();
                             }
                         }
                     }
                     if let Some(b) = step.back() {
-                        if ui.add(big("Back", false)).clicked() {
+                        if ui.add(big(Icon::Left, "Back")).clicked() {
                             self.setup_step(b);
                         }
                     }
@@ -271,17 +253,16 @@ fn steps_bar(ui: &mut egui::Ui, now: Step) {
     let seg = w / n as f32;
     let y = rect.top() + 12.0;
     for (i, (s, label)) in STEPS.iter().enumerate() {
-        let x = rect.left() + seg * i as f32 + 12.0;
+        let x = rect.left() + seg * i as f32 + 13.0;
         let c = pos2(x, y);
+        let block = Rect::from_center_size(c, Vec2::splat(24.0));
         let done = i < now.index();
         let here = *s == now;
         if done {
-            p.circle_filled(c, 11.0, theme::BRAND.gamma_multiply(0.85));
-            let s = Stroke::new(2.0, theme::ON_BRAND);
-            p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(-1.5, 4.0)], s);
-            p.line_segment([c + Vec2::new(-1.5, 4.0), c + Vec2::new(5.0, -4.0)], s);
+            p.rect_filled(block, radius::M, mix(color::BG1, theme::BRAND, 0.24));
+            paint(p, block.shrink(6.5), Icon::Check, theme::BRAND);
         } else if here {
-            p.circle_filled(c, 11.0, theme::BRAND);
+            p.rect_filled(block, radius::M, theme::BRAND);
             p.text(
                 c,
                 egui::Align2::CENTER_CENTER,
@@ -290,7 +271,7 @@ fn steps_bar(ui: &mut egui::Ui, now: Step) {
                 theme::ON_BRAND,
             );
         } else {
-            p.circle_stroke(c, 10.0, Stroke::new(1.5, theme::LINE));
+            p.rect_filled(block, radius::M, color::BG3);
             p.text(
                 c,
                 egui::Align2::CENTER_CENTER,
@@ -300,7 +281,7 @@ fn steps_bar(ui: &mut egui::Ui, now: Step) {
             );
         }
         let text = p.text(
-            pos2(x + 18.0, y),
+            pos2(x + 20.0, y),
             egui::Align2::LEFT_CENTER,
             *label,
             egui::FontId::proportional(14.0),
@@ -312,7 +293,7 @@ fn steps_bar(ui: &mut egui::Ui, now: Step) {
         );
         // The line to the next step, from after the label.
         if i + 1 < n {
-            let (a, b) = (text.right() + 12.0, x + seg - 16.0);
+            let (a, b) = (text.right() + 12.0, x + seg - 24.0);
             if b > a {
                 let color = if done {
                     theme::BRAND.gamma_multiply(0.7)

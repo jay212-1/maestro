@@ -2,8 +2,11 @@
 //! whole setlist; the export runs beside the window.
 
 use crate::app::App;
+use crate::look;
 use crate::theme;
-use egui::{ComboBox, DragValue, Grid, ProgressBar, RichText, TextEdit, Ui};
+use crate::ui_buttons::{button, icon_only, Icon};
+use crate::ui_kit::{meta, sp};
+use egui::{ComboBox, DragValue, Grid, TextEdit, Ui};
 use mae_audio::export::{Placed, Report};
 use mae_core::export::{Channel, Content, Cut, Export, Format, Preset, Side};
 use mae_core::show::{FrameRate, Id, Show, Timecode};
@@ -138,225 +141,243 @@ impl App {
             w.start_text = start_tc(&doc.show).format(rate);
         }
         let roles = roles(&doc.show);
-        let mut open = true;
         let mut todo = None;
         let job = self.export_job.as_ref();
-        egui::Window::new("Export")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(640.0)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                let show = &mut doc.show;
-                ui.label(
-                    RichText::new("Channels")
-                        .size(crate::ui_kit::ts::TITLE)
-                        .color(crate::ui_kit::c::TEXT_STRONG),
-                );
-                let e = &mut show.export;
-                let mut gone = None;
-                let mut up = None;
-                Grid::new("export channels")
-                    .num_columns(5)
-                    .spacing([10.0, 6.0])
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for h in ["", "Name", "Carries", "Gain", ""] {
-                            ui.label(RichText::new(h).color(theme::MUTED));
-                        }
+        let open = look::dialog(ctx, Icon::Export, "Export audio files", 700.0, |ui| {
+            let show = &mut doc.show;
+            look::section(ui, "Channels");
+            let e = &mut show.export;
+            let mut gone = None;
+            let mut up = None;
+            Grid::new("export channels")
+                .num_columns(5)
+                .spacing([10.0, 6.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for h in ["", "Name", "Carries", "Gain", ""] {
+                        ui.label(meta(h));
+                    }
+                    ui.end_row();
+                    let n = e.channels.len();
+                    for (i, c) in e.channels.iter_mut().enumerate() {
+                        ui.label(format!("{}", i + 1));
+                        ui.add_sized([110.0, 26.0], TextEdit::singleline(&mut c.name));
+                        ui.horizontal(|ui| content_menu(ui, i, &mut c.content, &roles));
+                        ui.add(
+                            DragValue::new(&mut c.gain_db)
+                                .range(-60.0..=12.0)
+                                .speed(0.1)
+                                .suffix(" dB"),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(i > 0, icon_only(Icon::Up, "Up").quiet().small())
+                                .clicked()
+                            {
+                                up = Some(i);
+                            }
+                            if ui
+                                .add_enabled(
+                                    i + 1 < n,
+                                    icon_only(Icon::Down, "Down").quiet().small(),
+                                )
+                                .clicked()
+                            {
+                                up = Some(i + 1);
+                            }
+                            if ui
+                                .add(look::remove(Icon::Trash, "Remove channel"))
+                                .clicked()
+                            {
+                                gone = Some(i);
+                            }
+                        });
                         ui.end_row();
-                        let n = e.channels.len();
-                        for (i, c) in e.channels.iter_mut().enumerate() {
-                            ui.label(format!("{}", i + 1));
-                            ui.add_sized([110.0, 20.0], TextEdit::singleline(&mut c.name));
-                            ui.horizontal(|ui| content_menu(ui, i, &mut c.content, &roles));
-                            ui.add(
-                                DragValue::new(&mut c.gain_db)
-                                    .range(-60.0..=12.0)
-                                    .speed(0.1)
-                                    .suffix(" dB"),
-                            );
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(i > 0, egui::Button::new("Up").small())
-                                    .clicked()
-                                {
-                                    up = Some(i);
-                                }
-                                if ui
-                                    .add_enabled(i + 1 < n, egui::Button::new("Down").small())
-                                    .clicked()
-                                {
-                                    up = Some(i + 1);
-                                }
-                                if ui.small_button("Remove").clicked() {
-                                    gone = Some(i);
+                    }
+                });
+            if let Some(i) = gone {
+                e.channels.remove(i);
+            }
+            if let Some(i) = up {
+                e.channels.swap(i - 1, i);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        e.channels.len() < 64,
+                        button(Icon::Plus, "Add channel").small(),
+                    )
+                    .clicked()
+                {
+                    e.channels.push(Channel::default());
+                }
+                ComboBox::from_id_salt("preset")
+                    .selected_text("Start from a layout…")
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for p in Preset::ALL {
+                            if ui.selectable_label(false, p.label()).clicked() {
+                                e.channels = p.channels();
+                            }
+                        }
+                    });
+            });
+
+            look::section(ui, "Files");
+            ui.horizontal(|ui| {
+                look::choice(ui, &mut e.format, Format::Wav, Icon::Sound, "WAV");
+                look::choice(ui, &mut e.format, Format::Mp3, Icon::Music, "MP3");
+                ui.add_space(12.0);
+                ComboBox::from_id_salt("rate")
+                    .selected_text(format!("{:.1} kHz", f64::from(e.rate) / 1000.0))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut e.rate, 48_000, "48.0 kHz");
+                        ui.selectable_value(&mut e.rate, 44_100, "44.1 kHz");
+                    });
+                match e.format {
+                    Format::Wav => {
+                        ui.selectable_value(&mut e.bits, 24, "24 bit");
+                        ui.selectable_value(&mut e.bits, 16, "16 bit");
+                    }
+                    Format::Mp3 => {
+                        ComboBox::from_id_salt("kbps")
+                            .selected_text(format!("{} kbit/s", e.kbps))
+                            .show_ui(ui, |ui| {
+                                for k in mae_audio::mp3::KBPS {
+                                    ui.selectable_value(&mut e.kbps, k, format!("{k} kbit/s"));
                                 }
                             });
-                            ui.end_row();
-                        }
-                    });
-                if let Some(i) = gone {
-                    e.channels.remove(i);
-                }
-                if let Some(i) = up {
-                    e.channels.swap(i - 1, i);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Add channel").clicked() && e.channels.len() < 64 {
-                        e.channels.push(Channel::default());
                     }
-                    ComboBox::from_id_salt("preset")
-                        .selected_text("Start from ...")
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for p in Preset::ALL {
-                                if ui.selectable_label(false, p.label()).clicked() {
-                                    e.channels = p.channels();
-                                }
-                            }
-                        });
-                });
-
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Files")
-                        .size(crate::ui_kit::ts::TITLE)
-                        .color(crate::ui_kit::c::TEXT_STRONG),
+                }
+            });
+            ui.checkbox(&mut e.split, "Each channel a file of its own (mono)");
+            ui.horizontal(|ui| {
+                look::choice(
+                    ui,
+                    &mut e.cut,
+                    Cut::Songs,
+                    Icon::List,
+                    "A file for each song",
                 );
+                look::choice(
+                    ui,
+                    &mut e.cut,
+                    Cut::Setlist,
+                    Icon::File,
+                    "The whole setlist in one file",
+                );
+            });
+            if e.cut == Cut::Setlist {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut e.format, Format::Wav, "WAV");
-                    ui.selectable_value(&mut e.format, Format::Mp3, "MP3");
+                    ui.label("Between songs");
+                    ui.add(
+                        DragValue::new(&mut e.gap_secs)
+                            .range(0.0..=600.0)
+                            .speed(0.1)
+                            .suffix(" s"),
+                    );
                     ui.add_space(12.0);
-                    ComboBox::from_id_salt("rate")
-                        .selected_text(format!("{:.1} kHz", f64::from(e.rate) / 1000.0))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut e.rate, 48_000, "48.0 kHz");
-                            ui.selectable_value(&mut e.rate, 44_100, "44.1 kHz");
-                        });
-                    match e.format {
-                        Format::Wav => {
-                            ui.selectable_value(&mut e.bits, 24, "24 bit");
-                            ui.selectable_value(&mut e.bits, 16, "16 bit");
-                        }
-                        Format::Mp3 => {
-                            ComboBox::from_id_salt("kbps")
-                                .selected_text(format!("{} kbit/s", e.kbps))
-                                .show_ui(ui, |ui| {
-                                    for k in mae_audio::mp3::KBPS {
-                                        ui.selectable_value(&mut e.kbps, k, format!("{k} kbit/s"));
-                                    }
-                                });
+                    ui.checkbox(
+                        &mut e.set_tc,
+                        "Set the songs' timecode starts; file starts at",
+                    );
+                    let r = ui.add(
+                        TextEdit::singleline(&mut w.start_text)
+                            .desired_width(110.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    w.start_typing = r.has_focus();
+                    match w.start_text.trim().parse::<Timecode>() {
+                        Ok(t) if r.changed() => e.start_tc = Some(t),
+                        Ok(_) => {}
+                        Err(_) => {
+                            ui.colored_label(theme::ERROR, "hh:mm:ss:ff");
                         }
                     }
                 });
-                ui.checkbox(&mut e.split, "Each channel a file of its own (mono)");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut e.cut, Cut::Songs, "A file for each song");
-                    ui.radio_value(&mut e.cut, Cut::Setlist, "The whole setlist in one file");
-                });
-                if e.cut == Cut::Setlist {
-                    ui.horizontal(|ui| {
-                        ui.label("Between songs");
-                        ui.add(
-                            DragValue::new(&mut e.gap_secs)
-                                .range(0.0..=600.0)
-                                .speed(0.1)
-                                .suffix(" s"),
-                        );
-                        ui.add_space(12.0);
-                        ui.checkbox(
-                            &mut e.set_tc,
-                            "Set the songs' timecode starts; file starts at",
-                        );
-                        let r = ui.add(
-                            TextEdit::singleline(&mut w.start_text)
-                                .desired_width(110.0)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        w.start_typing = r.has_focus();
-                        match w.start_text.trim().parse::<Timecode>() {
-                            Ok(t) if r.changed() => e.start_tc = Some(t),
-                            Ok(_) => {}
-                            Err(_) => {
-                                ui.colored_label(theme::ERROR, "hh:mm:ss:ff");
-                            }
-                        }
-                    });
+            }
+
+            look::section_with(ui, "Songs", |ui| {
+                let b = |i, t| button(i, t).quiet().small();
+                if ui.add(b(Icon::Close, "None")).clicked() {
+                    w.left_out = show.songs.iter().map(|s| s.id).collect();
                 }
-
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Songs")
-                        .size(crate::ui_kit::ts::TITLE)
-                        .color(crate::ui_kit::c::TEXT_STRONG),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    for (i, s) in show.songs.iter().enumerate().filter(|(_, s)| !s.is_text()) {
-                        let mut on = !w.left_out.contains(&s.id);
-                        let name = format!("{} {}", show.number(i), s.title);
-                        if ui.checkbox(&mut on, name).changed() {
-                            match on {
-                                true => w.left_out.retain(|x| *x != s.id),
-                                false => w.left_out.push(s.id),
-                            }
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.small_button("All").clicked() {
-                        w.left_out.clear();
-                    }
-                    if ui.small_button("None").clicked() {
-                        w.left_out = show.songs.iter().map(|s| s.id).collect();
-                    }
-                });
-
-                ui.add_space(10.0);
-                let to = folder(&dir, &show.export);
-                ui.horizontal(|ui| {
-                    ui.label("To");
-                    ui.label(RichText::new(to.to_string_lossy()).color(theme::MUTED));
-                    if ui.small_button("Choose ...").clicked() {
-                        todo = Some(Do::Choose);
-                    }
-                    if ui.small_button("Open").clicked() {
-                        todo = Some(Do::OpenFolder);
-                    }
-                });
-                ui.add_space(6.0);
-                match job {
-                    Some(j) => {
-                        let (d, a) = (
-                            j.done.load(Ordering::Relaxed),
-                            j.all.load(Ordering::Relaxed),
-                        );
-                        let f = if a > 0 { d as f32 / a as f32 } else { 0.0 };
-                        ui.add(ProgressBar::new(f).show_percentage());
-                        if ui.button("Stop").clicked() {
-                            todo = Some(Do::Stop);
-                        }
-                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    }
-                    None => {
-                        let problem = show.export.problem();
-                        let none = show
-                            .songs
-                            .iter()
-                            .all(|s| s.is_text() || w.left_out.contains(&s.id));
-                        if let Some(p) = &problem {
-                            ui.colored_label(theme::WARN, p);
-                        }
-                        let ok = problem.is_none() && !none;
-                        let b = egui::Button::new(RichText::new("Export files").strong())
-                            .fill(theme::BRAND);
-                        if ui.add_enabled(ok, b).clicked() {
-                            todo = Some(Do::Run);
+                if ui.add(b(Icon::Check, "All")).clicked() {
+                    w.left_out.clear();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (i, s) in show.songs.iter().enumerate().filter(|(_, s)| !s.is_text()) {
+                    let mut on = !w.left_out.contains(&s.id);
+                    let name = format!("{} {}", show.number(i), s.title);
+                    if ui.checkbox(&mut on, name).changed() {
+                        match on {
+                            true => w.left_out.retain(|x| *x != s.id),
+                            false => w.left_out.push(s.id),
                         }
                     }
                 }
             });
+
+            look::section(ui, "Folder");
+            let to = folder(&dir, &show.export);
+            ui.horizontal(|ui| {
+                if ui.add(button(Icon::Folder, "Choose…").small()).clicked() {
+                    todo = Some(Do::Choose);
+                }
+                if ui
+                    .add(button(Icon::Eye, "Open folder").quiet().small())
+                    .clicked()
+                {
+                    todo = Some(Do::OpenFolder);
+                }
+                let to = to.to_string_lossy();
+                ui.add(egui::Label::new(meta(to.as_ref())).truncate())
+                    .on_hover_text(to.as_ref());
+            });
+            ui.add_space(sp::M);
+            match job {
+                Some(j) => {
+                    let (d, a) = (
+                        j.done.load(Ordering::Relaxed),
+                        j.all.load(Ordering::Relaxed),
+                    );
+                    let f = if a > 0 { d as f32 / a as f32 } else { 0.0 };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(button(Icon::Stop, "Stop").danger().height(38.0))
+                            .clicked()
+                        {
+                            todo = Some(Do::Stop);
+                        }
+                        look::progress(ui, f, ui.available_width());
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                None => {
+                    let problem = show.export.problem();
+                    let none = show
+                        .songs
+                        .iter()
+                        .all(|s| s.is_text() || w.left_out.contains(&s.id));
+                    let ok = problem.is_none() && !none;
+                    ui.horizontal(|ui| {
+                        let b = button(Icon::Export, "Export files").primary();
+                        if ui
+                            .add_enabled(ok, b.height(38.0).min_width(170.0))
+                            .clicked()
+                        {
+                            todo = Some(Do::Run);
+                        }
+                        if let Some(p) = &problem {
+                            look::state(ui, theme::WARN, p);
+                        } else if none {
+                            look::state(ui, theme::WARN, "No song is chosen.");
+                        }
+                    });
+                }
+            }
+        });
         self.edited(before);
         if !open {
             self.export = None;

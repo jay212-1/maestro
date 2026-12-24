@@ -2,8 +2,11 @@
 //! them again, deleting, and the spoken numbers of the count-in.
 
 use crate::app::App;
+use crate::look;
 use crate::say::{self, Voice};
 use crate::theme;
+use crate::ui_buttons::{button, icon_only, Icon};
+use crate::ui_kit::{meta, sp};
 use egui::{Grid, RichText, ScrollArea};
 use mae_core::show::Show;
 use std::path::{Path, PathBuf};
@@ -231,7 +234,6 @@ impl App {
         let show = &doc.show;
         let busy = &self.jobs.busy;
         let mut voice = self.settings.voice;
-        let mut open_window = true;
         let mut todo: Option<Todo> = None;
         let up_to = show.spoken_count_up_to();
         let unused: Vec<String> = w
@@ -240,141 +242,142 @@ impl App {
             .filter(|f| users(show, &f.name).is_empty())
             .map(|f| f.name.clone())
             .collect();
-        egui::Window::new("Announcement files")
-            .open(&mut open_window)
-            .collapsible(false)
-            .default_width(620.0)
-            .default_height(440.0)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(say::folder(&dir).to_string_lossy())
-                            .small()
-                            .color(theme::MUTED),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Open folder").clicked() {
-                        todo = Some(Todo::OpenFolder);
-                    }
-                    if ui.button("Refresh").clicked() {
-                        todo = Some(Todo::Refresh);
-                    }
-                    ui.add_space(12.0);
-                    voice_choice(ui, &mut voice);
-                });
-                ui.add_space(6.0);
-                ui.separator();
-                ui.label(RichText::new("Spoken count-in").strong());
-                ui.horizontal_wrapped(|ui| {
-                    let complete = say::count_is_complete(&dir, up_to);
-                    let (text, color) = match up_to {
-                        0 => ("No song has a spoken count-in.".to_string(), theme::MUTED),
-                        n if complete => (format!("The numbers 1 to {n} are ready."), theme::OK),
-                        n => (
-                            format!("Some of the numbers 1 to {n} are missing."),
-                            theme::WARN,
-                        ),
-                    };
-                    ui.label(RichText::new(text).color(color));
-                    if busy.iter().any(|b| b == COUNT) {
-                        ui.spinner();
-                    } else if up_to > 0
-                        && ui
-                            .button("Speak the numbers again")
-                            .on_hover_text("In the voice chosen above")
-                            .clicked()
-                    {
-                        todo = Some(Todo::CountAgain(up_to));
-                    }
-                });
-                ui.add_space(6.0);
-                ui.separator();
-                if w.list.is_empty() {
-                    ui.label(RichText::new("No announcement files yet.").color(theme::MUTED));
+        let open_window = look::dialog(ctx, Icon::Sound, "Announcement files", 700.0, |ui| {
+            let place = say::folder(&dir).to_string_lossy().to_string();
+            ui.add(egui::Label::new(meta(&place)).truncate())
+                .on_hover_text(&place);
+            ui.add_space(sp::XS);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(button(Icon::Folder, "Open folder").small())
+                    .clicked()
+                {
+                    todo = Some(Todo::OpenFolder);
                 }
-                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    Grid::new("say_files")
-                        .striped(true)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            if !w.list.is_empty() {
-                                for h in ["File", "Length", "Size", "Used by", ""] {
-                                    ui.label(RichText::new(h).small().color(theme::MUTED));
-                                }
-                                ui.end_row();
-                            }
-                            for f in &w.list {
-                                let short = f.name.strip_prefix(say::FOLDER).unwrap_or(&f.name);
-                                ui.label(short.trim_start_matches('/'));
-                                ui.label(f.seconds.map_or("?".into(), |s| format!("{s:.1} s")));
-                                ui.label(size(f.bytes));
-                                let who = users(show, &f.name);
-                                let who_text = match who.len() {
-                                    0 => RichText::new("unused").color(theme::WARN),
-                                    1 => RichText::new(&who[0]),
-                                    n => RichText::new(format!("{} and {} more", who[0], n - 1)),
-                                };
-                                ui.label(who_text).on_hover_text(who.join("\n"));
-                                ui.horizontal(|ui| {
-                                    if w.confirm.as_ref() == Some(&Some(f.name.clone())) {
-                                        let warn = match who.len() {
-                                            0 => "Delete?".to_string(),
-                                            n => format!("Delete? {n} cue(s) lose it."),
-                                        };
-                                        ui.label(RichText::new(warn).color(theme::WARN));
-                                        if ui.button("Delete").clicked() {
-                                            todo = Some(Todo::Delete(vec![f.name.clone()]));
-                                        }
-                                        if ui.button("Keep").clicked() {
-                                            todo = Some(Todo::Keep);
-                                        }
-                                        return;
-                                    }
-                                    if ui.small_button("Open").on_hover_text("Play it").clicked() {
-                                        todo = Some(Todo::Open(f.name.clone()));
-                                    }
-                                    if busy.contains(&f.name) {
-                                        ui.spinner();
-                                    } else if let Some(text) = spoken_text(show, &f.name) {
-                                        let b = ui.small_button("Speak again").on_hover_text(
-                                            format!("\"{text}\" in the voice chosen above"),
-                                        );
-                                        if b.clicked() {
-                                            todo = Some(Todo::Again(f.name.clone(), text));
-                                        }
-                                    }
-                                    if ui.small_button("Delete").clicked() {
-                                        todo = Some(Todo::Ask(Some(f.name.clone())));
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                        });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if w.confirm == Some(None) {
-                        ui.label(
-                            RichText::new(format!("Delete {} unused file(s)?", unused.len()))
-                                .color(theme::WARN),
-                        );
-                        if ui.button("Delete").clicked() {
-                            todo = Some(Todo::Delete(unused.clone()));
-                        }
-                        if ui.button("Keep").clicked() {
-                            todo = Some(Todo::Keep);
-                        }
-                    } else if ui
-                        .add_enabled(!unused.is_empty(), egui::Button::new("Delete unused files"))
-                        .clicked()
-                    {
-                        todo = Some(Todo::Ask(None));
-                    }
-                });
+                if ui.add(button(Icon::Refresh, "Refresh").small()).clicked() {
+                    todo = Some(Todo::Refresh);
+                }
+                ui.add_space(12.0);
+                voice_choice(ui, &mut voice);
             });
+            look::section(ui, "Spoken count-in");
+            ui.horizontal_wrapped(|ui| {
+                let complete = say::count_is_complete(&dir, up_to);
+                let (text, color) = match up_to {
+                    0 => ("No song has a spoken count-in.".to_string(), theme::MUTED),
+                    n if complete => (format!("The numbers 1 to {n} are ready."), theme::OK),
+                    n => (
+                        format!("Some of the numbers 1 to {n} are missing."),
+                        theme::WARN,
+                    ),
+                };
+                look::state(ui, color, &text);
+                if busy.iter().any(|b| b == COUNT) {
+                    ui.spinner();
+                } else if up_to > 0
+                    && ui
+                        .add(button(Icon::Sound, "Speak the numbers again").small())
+                        .on_hover_text("In the voice chosen above")
+                        .clicked()
+                {
+                    todo = Some(Todo::CountAgain(up_to));
+                }
+            });
+            look::section(ui, "Files");
+            if w.list.is_empty() {
+                look::empty(
+                    ui,
+                    Icon::Sound,
+                    "No announcement files yet. Speak a cue in a song, or give it a WAV file.",
+                );
+            }
+            ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                Grid::new("say_files")
+                    .striped(true)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        if !w.list.is_empty() {
+                            for h in ["File", "Length", "Size", "Used by", ""] {
+                                ui.label(meta(h));
+                            }
+                            ui.end_row();
+                        }
+                        for f in &w.list {
+                            let short = f.name.strip_prefix(say::FOLDER).unwrap_or(&f.name);
+                            ui.label(short.trim_start_matches('/'));
+                            ui.label(f.seconds.map_or("?".into(), |s| format!("{s:.1} s")));
+                            ui.label(size(f.bytes));
+                            let who = users(show, &f.name);
+                            let who_text = match who.len() {
+                                0 => RichText::new("unused").color(theme::WARN),
+                                1 => RichText::new(&who[0]),
+                                n => RichText::new(format!("{} and {} more", who[0], n - 1)),
+                            };
+                            ui.label(who_text).on_hover_text(who.join("\n"));
+                            ui.horizontal(|ui| {
+                                if w.confirm.as_ref() == Some(&Some(f.name.clone())) {
+                                    let warn = match who.len() {
+                                        0 => "Delete?".to_string(),
+                                        n => format!("Delete? {n} cue(s) lose it."),
+                                    };
+                                    ui.label(RichText::new(warn).color(theme::WARN));
+                                    let b = button(Icon::Trash, "Delete").danger().small();
+                                    if ui.add(b).clicked() {
+                                        todo = Some(Todo::Delete(vec![f.name.clone()]));
+                                    }
+                                    let b = button(Icon::Close, "Keep").small();
+                                    if ui.add(b).clicked() {
+                                        todo = Some(Todo::Keep);
+                                    }
+                                    return;
+                                }
+                                let b = icon_only(Icon::Play, "Play it").quiet().small();
+                                if ui.add(b).clicked() {
+                                    todo = Some(Todo::Open(f.name.clone()));
+                                }
+                                if busy.contains(&f.name) {
+                                    ui.spinner();
+                                } else if let Some(text) = spoken_text(show, &f.name) {
+                                    let b = button(Icon::Sound, "Speak again").quiet().small();
+                                    let b = ui.add(b).on_hover_text(format!(
+                                        "\"{text}\" in the voice chosen above"
+                                    ));
+                                    if b.clicked() {
+                                        todo = Some(Todo::Again(f.name.clone(), text));
+                                    }
+                                }
+                                if ui.add(look::remove(Icon::Trash, "Delete")).clicked() {
+                                    todo = Some(Todo::Ask(Some(f.name.clone())));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if w.confirm == Some(None) {
+                    ui.label(
+                        RichText::new(format!("Delete {} unused file(s)?", unused.len()))
+                            .color(theme::WARN),
+                    );
+                    if ui.add(button(Icon::Trash, "Delete").danger()).clicked() {
+                        todo = Some(Todo::Delete(unused.clone()));
+                    }
+                    if ui.add(button(Icon::Close, "Keep")).clicked() {
+                        todo = Some(Todo::Keep);
+                    }
+                } else if ui
+                    .add_enabled(
+                        !unused.is_empty(),
+                        button(Icon::Trash, "Delete unused files"),
+                    )
+                    .clicked()
+                {
+                    todo = Some(Todo::Ask(None));
+                }
+            });
+        });
         if voice != self.settings.voice {
             self.settings.voice = voice;
             self.settings.save();

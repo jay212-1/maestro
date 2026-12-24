@@ -2,7 +2,9 @@
 //! what to do with entries the setlist does not have.
 
 use crate::app::App;
+use crate::look;
 use crate::theme;
+use crate::ui_buttons::{button, Icon};
 use egui::RichText;
 use mae_core::blueprint::{import, read, Exchange, Import};
 use std::path::Path;
@@ -67,12 +69,11 @@ impl App {
         let mut pick = None;
         let mut keep = None;
         let mut cancel = false;
-        let r = egui::Modal::new(egui::Id::unique("import")).show(ctx, |ui| {
+        let r = look::modal(ctx, "import").show(ctx, |ui| {
             ui.set_width(420.0);
             match &i.plan {
                 None => {
-                    ui.heading("Which setlist?");
-                    ui.add_space(6.0);
+                    look::modal_head(ui, Icon::Import, "Which setlist?");
                     for (n, s) in i.x.setlists.iter().enumerate() {
                         let name = if s.name.trim().is_empty() {
                             "Setlist"
@@ -80,13 +81,14 @@ impl App {
                             s.name.trim()
                         };
                         let songs = s.entries.iter().filter(|e| e.kind == "song").count();
-                        if ui.button(format!("{name} ({songs} songs)")).clicked() {
+                        let b = button(Icon::List, format!("{name} ({songs} songs)"));
+                        if ui.add(b.min_width(ui.available_width())).clicked() {
                             pick = Some(n);
                         }
                     }
                 }
                 Some(p) => {
-                    ui.heading("Not in the Blueprint setlist");
+                    look::modal_head(ui, Icon::Import, "Not in the Blueprint setlist");
                     ui.label("These entries of the show are not in the setlist:");
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical()
@@ -105,11 +107,12 @@ impl App {
                         });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Keep them at the end").clicked() {
+                        let b = button(Icon::Check, "Keep them at the end");
+                        if ui.add(b.primary()).clicked() {
                             keep = Some(true);
                         }
                         if ui
-                            .button(RichText::new("Remove them").color(theme::ERROR))
+                            .add(button(Icon::Trash, "Remove them").danger())
                             .clicked()
                         {
                             keep = Some(false);
@@ -122,8 +125,8 @@ impl App {
                     );
                 }
             }
-            ui.add_space(6.0);
-            if ui.button("Cancel").clicked() {
+            ui.add_space(10.0);
+            if ui.add(button(Icon::Close, "Cancel").quiet()).clicked() {
                 cancel = true;
             }
         });
