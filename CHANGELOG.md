@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.3.0
+
+New look:
+
+- Buttons carry a block in Maestro's orange with a drawn symbol (`ui_buttons.rs`, the same file in every
+  suite app). What is chosen, dragged or in focus is orange; green, yellow and red stay for states, each
+  with its own shape and word.
+- The timeline is new: tempo as a line with steps and glides, a ruler with bars and beats, the audio in
+  orange with the played part brighter, cues as flags. It zooms (buttons, Cmd/Ctrl + wheel, pinch), pans,
+  and follows what is heard. Its waveform is worked out once per view, so long songs stay fluent.
+- Setlist: number block, title and length in one line, tempo and timecode start below; move, duplicate and
+  delete are symbols above the list. SHOW uses the same rows, larger, and the beats of the bar are blocks.
+- A song's notes are beside its timecode start; "What happens" is called "Timeline"; the zoom and Listen are above it.
+- Windows have a head with their symbol and scroll when the main window is small. So do the wide tables of a
+  song, sideways: until now their last buttons could not be reached in the smallest window. Messages appear at the
+  bottom right, over nothing important; problems stay for 15 seconds.
+
+New: Redo (Cmd/Ctrl+Shift+Z).
+
+Fixed – export and audio:
+
+- A damaged spot in an MP3 or FLAC file no longer moves everything after it; it is silent for exactly as
+  long as it was.
+- An MP3 without a length tag, or a WAV cut off by a full disk, is measured instead of guessed: no song is
+  cut off at the end, none gets seconds of silence.
+- Two songs with the same number and title no longer overwrite each other's file; channels with the same
+  name neither. Names too long or not allowed on Windows are adjusted.
+- A WAV larger than 4 GB is refused with a clear message before it is written, instead of being damaged.
+- An export that fails or is stopped leaves no half files, also when channels are separate files.
+- An announcement file that is missing is named in the export's problems instead of being silent.
+- Listening from the middle of a long file starts at once; a new preview never ends right away.
+
+Fixed – timecode and engine:
+
+- Songs are found when the show runs past midnight.
+- Timecode switched off stops the song on the screens; a song resumed after a crash ends when the timecode
+  stays away; a change of frame rate without signal no longer leaves the screens running.
+- LTC: an input that was unplugged is opened again when it is back.
+- Settings made while the engine restarts are no longer lost.
+- Starting to listen no longer holds up the engine.
+
+Fixed – editing:
+
+- Opening a damaged file keeps the open show open. Files saved with a byte order mark open.
+- A duplicated song no longer sits at the same timecode start as its original (nor a song that is in a
+  Blueprint setlist twice).
+- Results of a tempo detection or export only go into the show they were started in.
+- The Export window changes nothing by just being open.
+- Audio files that come back or change on disk are read again.
+- Two announcements with the same name made at the same time no longer overwrite each other.
+- The start screen no longer hangs when a recent show is on a network drive that is off.
+- NDI: one failed picture no longer leaves an error standing.
+
 ## 1.2.0
 
 - Tells Pulse how it is doing: the open show, whether it runs live, and what does not work right now, such as

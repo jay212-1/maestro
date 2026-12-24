@@ -71,3 +71,8 @@
 - 2026-12-13: Dauertest misst wie das Fenster: geschätzter Songstart = frühester der letzten 20 Statusmeldungen; Ziel: bewegt sich um weniger als ein halbes Bild (8 ms). Einzelne Statusmeldungen kommen bis ~190 ms verspätet an – das Fenster sieht das nicht, weil es die Zeit selbst weiterrechnet.
 - 2026-12-14: Maestro nutzt das gemeinsame Design-System der Suite (`ui_kit.rs`, identische Kopie in jeder App); EDIT-Karten werden Abschnitte mit neutraler Überschrift; SHOW-Ansicht und Conductor-Screen bleiben im Layout unverändert.
 - 2026-12-16: Zustand für Pulse als kleine Datei im Benutzerordner (`suite_status.rs`, gleiche Kopie in Lantern und Beamweave) statt eigenem Netzdienst: kein offener Port, und ein eigener Thread schreibt, nie das Fenster.
+- 2026-12-24: Knöpfe der Suite mit Symbolblock (`ui_buttons.rs`, identische Kopie in jeder App); Maestros eigene Teile (Fensterkopf, Überschrift mit Taktstrichen, Meldungen, Fortschritt) stehen in `look.rs`.
+- 2026-12-24: Auswahl, Fokus, Regler und Wellenform sind orange statt blau; Blau bleibt nur als wählbare Cue-Farbe. Zustände (grün/gelb/rot) haben immer eigene Form und Wort, damit Orange nicht mit WARN oder LIVE verwechselt wird.
+- 2026-12-24: Zeitleiste zoomt mit Cmd/Ctrl + Mausrad, nicht mit dem Mausrad allein – das scrollt weiter die Seite.
+- 2026-12-24: Beschädigte Stellen in Audiodateien werden zu Stille gleicher Länge (Rest bleibt auf dem Raster) statt den Export abzubrechen; WAV über 4 GB wird vorher abgelehnt statt RF64 zu schreiben (nicht jedes Rig liest das).
+- 2026-12-24: „Duplicate“ und doppelte Songs aus Blueprint bekommen keinen Timecode-Start: Zwei Songs an einer Stelle kann der Timecode nicht unterscheiden.

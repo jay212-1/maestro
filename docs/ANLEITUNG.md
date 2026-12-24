@@ -1,11 +1,14 @@
-# Maestro 1.0 – Anleitung
+# Maestro – Anleitung (Stand 1.3)
 
 Maestro baut Click-Tracks: Click, Cues, Ansagen und gesprochenen Count-In, passend zur Aufnahme eines
 Songs. Exportiert wird als WAV oder MP3, entweder für Show Master oder für ein Playback-Rig. In der Show
 spielt Maestro selbst nichts. Show Master spielt die Dateien ab, und Maestros Conductor-Screens
 (Monitor und NDI) folgen dem Timecode von Show Master.
 
-Die Oberfläche ist englisch. Die Namen der Knöpfe stehen hier so, wie sie im Programm heißen.
+Die Oberfläche ist englisch. Die Namen der Knöpfe stehen hier so, wie sie im Programm heißen. Jeder Knopf
+hat links einen Block mit einem Symbol; Knöpfe nur mit Symbol nennen ihren Namen, wenn der Mauszeiger
+darauf steht. Orange ist immer das Gewählte oder das Wichtigste. Grün, Gelb und Rot sind Zustände, immer mit
+Form und Wort: Punkt = in Ordnung, Dreieck = Achtung, Quadrat = Fehler.
 
 ## 1. Show anlegen und einrichten
 
@@ -25,15 +28,24 @@ Die Oberfläche ist englisch. Die Namen der Knöpfe stehen hier so, wie sie im P
 
 ### Audio importieren
 
-Lege die Dateien eines Songs per Drag & Drop auf das Fenster oder wähle sie in der Karte **Audio** mit
-**Add audio files ...** aus. Maestro liest WAV, AIFF, FLAC, MP3, M4A/AAC und CAF.
+Lege die Dateien eines Songs per Drag & Drop auf das Fenster oder wähle sie im Abschnitt **Audio** mit
+**Add audio files** aus. Maestro liest WAV, AIFF, FLAC, MP3, M4A/AAC und CAF.
 
 - **Role:** Jede Datei bekommt eine Rolle, z. B. Song, Click, Drums, Bass, Keys, Pads, BV, Guide.
   Maestro schlägt sie aus dem Dateinamen vor; eigene Rollen kannst du eintippen. Über die Rolle wählt der
   Export später die Stems für einen Kanal aus.
 - **Gain**, **Starts at** (Versatz in Sekunden) und **Mute** gelten für Vorhören und Export.
 
-Die Wellenform erscheint in der Zeitleiste unter Takten und Cues.
+### Die Zeitleiste
+
+Der Abschnitt **Timeline** zeigt den Song von oben nach unten: das Tempo als Linie (eine Stufe ist ein
+Wechsel, eine Schräge ein Übergang), die Takte, die Wellenform mit den Cues als Fähnchen, darunter Streamer
+und Ansagen, ganz unten die Zeit.
+
+- **Klick** setzt die Marke: Von dort beginnt das Vorhören. Ein Klick auf ein Fähnchen springt zu diesem Cue.
+- **Zoom:** mit den Knöpfen rechts über der Zeitleiste oder mit Cmd/Ctrl + Mausrad (Trackpad: zwei Finger
+  spreizen). Quer scrollen verschiebt den Ausschnitt, ebenso der orange Balken unter der Zeitleiste. **Show
+  the whole song** zeigt wieder alles. Beim Vorhören läuft der Ausschnitt mit.
 
 ### Tempo erkennen
 
@@ -47,14 +59,14 @@ Die Wellenform erscheint in der Zeitleiste unter Takten und Cues.
    - Taktart (3/4 oder 4/4), Takt 1, Songlänge
    - alle Schläge für den Modus „Free“
 
-   Die Statuszeile meldet, was gefunden wurde. Ist der Beat unklar, steht dort eine Warnung.
-   **Undo** (Cmd+Z) nimmt alles zurück.
+   Eine Meldung unten rechts sagt, was gefunden wurde. Ist der Beat unklar, warnt sie.
+   **Undo** (Cmd+Z) nimmt alles zurück, **Redo** (Cmd+Shift+Z) holt es wieder.
 
 Die Erkennung ist ein Vorschlag. Prüfe sie immer mit Vorhören (Abschnitt 3).
 
 - **Takt 1 woanders:** In die Zeitleiste klicken, wo Takt 1 ist, dann **Bar 1 here**. Oder **Bar 1 at**
   direkt eintragen, oder in der Zeitleiste ziehen: Das verschiebt das ganze Raster gegen das Audio.
-- **Andere Taktart** (z. B. 6/8): In der Karte **Tempo** einstellen. Maestro erkennt nur 3/4 und 4/4.
+- **Andere Taktart** (z. B. 6/8): Im Abschnitt **Tempo** einstellen. Maestro erkennt nur 3/4 und 4/4.
 - **Click follows:**
   - **Grid (tempo map)** für Songs, die zum Click aufgenommen sind.
   - **Free (every beat)** für frei gespielte Songs: Der Click folgt jedem einzelnen Schlag. In Free
@@ -67,9 +79,9 @@ optional gesprochen (**Spoken**). Die Ansage-Dateien verwaltest du unter **Annou
 
 ## 3. Vorhören
 
-- **Listen** in der Karte **What happens**, oder die **Leertaste**. **Esc** oder **Stop** beendet.
+- **Listen** über der Zeitleiste, oder die **Leertaste**. **Esc** oder **Stop** beendet.
 - Vorhören beginnt dort, wo du zuletzt in die Zeitleiste geklickt hast.
-- Click und Audio haben getrennte Regler.
+- Click und Audio haben getrennte Regler. Eine Änderung ist zu hören, sobald du den Regler loslässt.
 - Zu hören sind alle nicht stummen Stems mit Click und Cues auf den Ausgängen 1 und 2 des
   **Preview output**.
 - Auch Änderungen, die noch nicht gespeichert sind, sind schon zu hören.
@@ -85,7 +97,7 @@ Klicke **Export** in der oberen Leiste.
   - Stems einer Rolle oder **All audio**, jeweils L, R oder L+R (mono)
   - **Silence**
 
-  **Start from ...** bietet Vorlagen: Stereo (Click links, Cues rechts), Mono, Song L/R + Click + Cues
+  **Start from a layout…** bietet Vorlagen: Stereo (Click links, Cues rechts), Mono, Song L/R + Click + Cues
   und ein Playback-Rig mit 8 Kanälen.
 - **Files:**
   - **WAV** mit 44,1 oder 48 kHz, 16 oder 24 Bit und beliebig vielen Kanälen.
@@ -100,17 +112,19 @@ Klicke **Export** in der oberen Leiste.
   - **Set the songs' timecode starts; file starts at:** Maestro trägt bei jedem Song ein, wo er in der
     Datei liegt, gerechnet ab dem Start-Timecode der Datei.
 - **Songs:** Auswahl, welche Songs exportiert werden.
-- **To:** Zielordner. Mit **Export files** geht es los, **Stop** bricht ab und lässt keine halben
+- **Folder:** Zielordner. Mit **Export files** geht es los, **Stop** bricht ab und lässt keine halben
   Dateien zurück.
 - Neben den Dateien liegt eine **Export summary.txt** mit Dateien, Längen und Timecode-Starts. Werte
-  über Vollaussteuerung werden gezählt und gemeldet.
+  über Vollaussteuerung werden gezählt und gemeldet, ebenso fehlende Ansagen und Stems. Eine WAV-Datei kann
+  höchstens 4 GB groß sein; was größer würde, lehnt Maestro vorher ab (dann einzelne Songs oder
+  **Each channel a file of its own**).
 
 ## 5. In Show Master
 
 - Die WAV-Datei als Audio-Cue in Show Master laden. Bei mehreren Kanälen ordnest du sie dort den
   Ausgängen zu (Click und Cues auf den In-Ear-Mix, Stems auf die PA).
 - Show Master sendet Timecode an Maestro: MTC über RTP-MIDI oder LTC.
-- Der **Timecode start** eines Songs (Karte **Start**) muss dort liegen, wo Show Master die Datei
+- Der **Timecode start** eines Songs (Abschnitt **In the show**) muss dort liegen, wo Show Master die Datei
   startet. Beim Setlist-Export setzt Maestro das selbst. Bei Einzeldateien trägst du ein, auf welchem
   Timecode Show Master die Datei startet.
 
@@ -128,7 +142,7 @@ wählen den Eintrag, den die Screens zeigen, solange kein Song läuft, z. B. ein
 Bleibt der Timecode aus, laufen die Screens noch die eingestellte Zeit weiter (**Screens go on by
 themselves for**) und stoppen dann.
 
-## 7. Grenzen von 1.0
+## 7. Grenzen
 
 - Die Tempo-Erkennung ist mit erzeugten Testsignalen geprüft, noch nicht mit vielen echten Aufnahmen.
   Sehr freie oder rhythmisch unklare Stellen brauchen Handarbeit.

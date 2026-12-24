@@ -159,3 +159,14 @@ Offen:
 - Windows- und Linux-Pakete von 1.0.0 baut der Linux-PC (`./release.sh` dort).
 - NDI-Lizenzfrage von f weiterhin offen.
 
+
+## 1.3.0 – Komplettprüfung und neue Oberfläche
+
+- Alle Funktionen geprüft (Code gelesen und mit Tests ausgeführt), bestätigte Fehler mit Regressionstest behoben:
+  `mae-audio/tests/exports.rs`, `mae-core/tests/files.rs`, `mae-engine/tests/following.rs`, `maestro/tests/fixes.rs`.
+- Neue Oberfläche mit Symbolknöpfen und Orange als Akzent; Zeitleiste neu, mit Zoom.
+
+Offen:
+
+- Nur in Tests geprüft (UI-Tests, Engine und Netz über Loopback), nicht am echten Audio-Interface, an echtem LTC oder
+  mit echten Aufnahmen. Die offenen Punkte von 1.0 gelten weiter.
