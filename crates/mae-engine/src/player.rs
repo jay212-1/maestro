@@ -233,7 +233,7 @@ impl Player {
             return;
         };
         let from = from.max(0.0);
-        let (dir, click) = (self.dir.clone(), self.show.click.clone());
+        let (dir, click) = (self.dir.clone(), self.show.click);
         let (tx, rx) = channel();
         // Files are opened, announcements read: the timecode must not wait.
         let made = std::thread::Builder::new()

@@ -264,6 +264,16 @@ pub struct Stream {
     resample: Option<Resample>,
     buf: Vec<f32>,
     pub channels: usize,
+    /// Frames of the file and of the output that last exactly as long.
+    even: (usize, usize),
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 impl Stream {
@@ -278,7 +288,10 @@ impl Stream {
         let channels = reader.info.channels.max(1);
         let resample =
             (reader.info.rate != rate).then(|| Resample::new(reader.info.rate, rate, channels));
+        let (from, to) = (reader.info.rate as usize, rate.max(1) as usize);
+        let g = gcd(from, to).max(1);
         Ok(Stream {
+            even: (from / g, to / g),
             reader,
             resample,
             buf: Vec::new(),
@@ -314,6 +327,23 @@ impl Stream {
     /// Skip `frames` frames.
     pub fn skip(&mut self, mut frames: usize) -> Result<(), String> {
         let mut scratch = Vec::new();
+        if let Some(r) = self.resample.as_ref().filter(|r| r.taken == 0) {
+            // Most of it without working out the other rate: whole blocks
+            // that last equally long at both, but not the last ones, whose
+            // sound reaches into what comes after.
+            let near = (3.0 * r.reach / r.step).ceil() as usize + 16;
+            let blocks = frames.saturating_sub(near) / self.even.1;
+            let mut left = blocks * self.even.0;
+            while left > 0 {
+                scratch.clear();
+                let n = self.reader.read(left.min(65_536), &mut scratch)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                left -= n;
+            }
+            frames -= blocks * self.even.1;
+        }
         while frames > 0 {
             scratch.clear();
             let n = self.read(frames.min(65_536), &mut scratch)?;
@@ -515,6 +545,36 @@ mod tests {
         (0..n)
             .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin())
             .collect()
+    }
+
+    #[test]
+    fn skipping_lands_on_the_same_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..44_100 {
+            // Nothing that repeats.
+            w.write_sample((i as f32 * i as f32 * 1e-5).sin() * 0.5)
+                .unwrap();
+        }
+        w.finalize().unwrap();
+        let all = read_all(&path, 48_000, 9.0).unwrap().1;
+        for n in [1, 777, 12_345, 47_000, 60_000] {
+            let mut s = Stream::open(&path, 48_000).unwrap();
+            s.skip(n).unwrap();
+            let mut rest = Vec::new();
+            while s.read(4096, &mut rest).unwrap() > 0 {}
+            let want = all.get(n..).unwrap_or(&[]);
+            assert_eq!(rest.len(), want.len(), "after {n}");
+            let off = rest.iter().zip(want).map(|(a, b)| (a - b).abs());
+            assert!(off.fold(0.0, f32::max) < 1e-5, "after {n}");
+        }
     }
 
     #[test]

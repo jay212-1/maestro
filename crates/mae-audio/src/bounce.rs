@@ -139,6 +139,11 @@ impl Bounce {
 
     /// Skip ahead to `frame` (for a preview from the middle).
     pub fn seek(&mut self, frame: u64) {
+        if self.open.is_empty() {
+            // Clicks are found by their place, stems skip when they open.
+            self.pos = self.pos.max(frame.min(self.len));
+            return;
+        }
         while self.pos + (BLOCK as u64) < frame {
             let mut out = Vec::new();
             if self.render(&mut out, BLOCK.min((frame - self.pos) as usize), false) == 0 {

@@ -65,12 +65,9 @@ pub fn start(
     std::thread::Builder::new()
         .name("preview".into())
         .spawn(move || {
-            // Reads all there is before `from`: not on the caller's time.
-            let mut at = 0;
-            while at < from && !s.load(Ordering::Relaxed) {
-                at = from.min(at + 16 * crate::bounce::BLOCK as u64);
-                b.seek(at);
-            }
+            // Opening the stems reads what is before `from`: not on the
+            // caller's time.
+            b.seek(from);
             feed(b, tx, &s, click, audio);
         })?;
     Ok((rx, Feed { stop, frames }))

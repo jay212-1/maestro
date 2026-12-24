@@ -517,7 +517,8 @@ fn an_mp3_that_does_not_say_its_length_is_not_cut_off() {
     let (r, problems) = export(&show(vec![s]), dir.path());
     assert!(problems.is_empty(), "{problems:?}");
     let secs = r.songs[0].1.secs;
-    assert!((24.0..24.5).contains(&secs), "{secs}");
+    // Without the first frame of each file: up to 52 ms less.
+    assert!((23.94..24.5).contains(&secs), "{secs}");
 }
 
 #[test]

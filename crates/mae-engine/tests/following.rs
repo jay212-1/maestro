@@ -161,6 +161,15 @@ fn song(id: u64, tc: &str) -> Song {
     }
 }
 
+/// Ends the sender also when a check fails.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
 /// MIDI timecode at 25 fps from `from`, until `stop`.
 fn mtc(sender: &sm_rtpmidi::Session, from: u64, stop: &AtomicBool) {
     let t0 = Instant::now();
@@ -197,6 +206,7 @@ fn switching_the_timecode_off_stops_the_song() {
     let Some(sender) = e.sender() else { return };
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let _over = Over(&stop);
         scope.spawn(|| mtc(&sender, HOUR + 25, &stop));
         e.wait("the song runs", 5, |s| s.playing.is_some());
         stop.store(true, Relaxed);
@@ -216,6 +226,7 @@ fn another_source_without_a_signal_stops_the_song_after_the_freewheel() {
     let Some(sender) = e.sender() else { return };
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let _over = Over(&stop);
         scope.spawn(|| mtc(&sender, HOUR + 25, &stop));
         e.wait("the song runs", 5, |s| s.playing.is_some());
         stop.store(true, Relaxed);
@@ -250,6 +261,7 @@ fn songs_are_followed_across_midnight() {
     let Some(sender) = e.sender() else { return };
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let _over = Over(&stop);
         scope.spawn(|| mtc(&sender, 24 * HOUR - 50, &stop));
         let s = e.wait("song 1", 5, |s| s.playing.is_some());
         assert_eq!(s.playing.unwrap().song, 1);
@@ -278,6 +290,7 @@ fn a_start_after_midnight_finds_the_song_from_before() {
     let Some(sender) = e.sender() else { return };
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let _over = Over(&stop);
         scope.spawn(|| mtc(&sender, 10 * 25, &stop));
         let s = e.wait("song 1", 5, |s| s.playing.is_some());
         let secs = s.playing.unwrap().secs;
@@ -289,7 +302,7 @@ fn a_start_after_midnight_finds_the_song_from_before() {
 
 /// A minute and a half of silence at 44.1 kHz: resampled when listened to.
 fn long_wav(path: &Path) {
-    let (rate, n) = (44_100u32, 44_100 * 90 * 4);
+    let (rate, n) = (44_100u32, 44_100u32 * 90 * 4);
     let mut b = Vec::with_capacity(n as usize + 44);
     b.extend(b"RIFF");
     b.extend((36 + n).to_le_bytes());

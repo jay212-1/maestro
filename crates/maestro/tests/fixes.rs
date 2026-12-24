@@ -134,6 +134,8 @@ fn undo_goes_past_a_cue_that_moved_in_the_list() {
     settle(&mut h);
     assert_eq!(show(&h).songs[0].cues[0].text, "Verse", "in order");
     for _ in 0..3 {
+        // Slower than edits are taken together.
+        std::thread::sleep(Duration::from_millis(1100));
         undo(&mut h);
     }
     assert_eq!(show(&h).songs.len(), 2, "the copy is gone again");
