@@ -54,7 +54,7 @@ pub(crate) fn setlist_line(
         return ("Text on the conductor screen".into(), String::new());
     }
     let len = match song.bars {
-        0 => "open end".to_string(),
+        0 if length >= mae_core::tempo::OPEN_END => "open end".to_string(),
         _ => mmss(length),
     };
     let start = song
@@ -839,7 +839,12 @@ mod tests {
         let (line, len) = setlist_line(&s, 33.0, rate);
         assert!(line.starts_with("no TC  ·  120") && len == "0:33");
         s.bars = 0;
-        assert!(setlist_line(&s, 33.0, rate).1.contains("open end"));
+        assert!(setlist_line(&s, 1800.5, rate).1.contains("open end"));
+        assert_eq!(
+            setlist_line(&s, 33.0, rate).1,
+            "0:33",
+            "ends with its audio"
+        );
         assert_eq!(label_step(40.0), 1);
         assert_eq!(label_step(5.0), 8);
         assert_eq!(time_step(1.0), 60.0);

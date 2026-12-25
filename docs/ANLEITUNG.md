@@ -94,7 +94,8 @@ Klicke **Export** in der oberen Leiste.
   - **Click** (mit gesprochenem Count-In)
   - **Cues** (Ansagen und Cue-Sounds)
   - **Click + cues**
-  - Stems einer Rolle oder **All audio**, jeweils L, R oder L+R (mono)
+  - Stems einer Rolle, **All audio** (alle Stems) oder **All audio, no click** (alle außer der Rolle Click),
+    jeweils L, R oder L+R (mono)
   - **Silence**
 
   **Start from a layout…** bietet Vorlagen: Stereo (Click links, Cues rechts), Mono, Song L/R + Click + Cues

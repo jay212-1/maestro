@@ -338,3 +338,49 @@ fn quitting_says_what_stops() {
     assert!(h.query_by_label_contains("Click and cues stop").is_none());
     assert!(h.query_by_label_contains("screens go black").is_some());
 }
+
+/// A song without bars played for half an hour on the timecode, however short its audio.
+#[test]
+fn the_engine_is_told_how_long_the_audio_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |secs: usize| {
+        // 8 kHz, 16 bit, mono, silence.
+        let data = vec![0u8; 16_000 * secs];
+        let mut f = b"RIFF".to_vec();
+        f.extend((36 + data.len() as u32).to_le_bytes());
+        f.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        f.extend(8000u32.to_le_bytes());
+        f.extend(16_000u32.to_le_bytes());
+        f.extend(b"\x02\0\x10\0data");
+        f.extend((data.len() as u32).to_le_bytes());
+        f.extend(data);
+        std::fs::write(dir.path().join("a.wav"), f).unwrap();
+    };
+    write(3);
+    let mut h = harness();
+    let mut s = song(1, "Open");
+    s.bars = 0;
+    s.stems = vec![Stem {
+        id: 1,
+        file: "a.wav".into(),
+        ..Stem::default()
+    }];
+    let path = open(&mut h, dir.path(), "Gala", vec![s]);
+    let told = |h: &mut H, want: f64| {
+        (0..800).any(|_| {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+            h.state().sent.iter().rev().any(|m| match m {
+                ToEngine::Load { show, .. } => show.songs[0].stems[0].secs == Some(want),
+                _ => false,
+            })
+        })
+    };
+    assert!(told(&mut h, 3.0));
+    // A longer mix.
+    write(5);
+    assert!(told(&mut h, 5.0));
+    // Not an edit: nothing to save, nothing in the file.
+    assert!(!h.state().doc.as_ref().unwrap().dirty);
+    assert!(!std::fs::read_to_string(path).unwrap().contains("secs\": 3"));
+}

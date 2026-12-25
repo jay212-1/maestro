@@ -101,7 +101,7 @@ pub struct Song {
     pub number: String,
     pub title: String,
     pub notes: String,
-    /// Length; 0: until stopped (at most half an hour).
+    /// Length; 0: as long as its audio, without any until stopped (at most half an hour).
     pub bars: u32,
     pub count_in: u32,
     /// The computer's voice counts the count-in instead of the click.
@@ -161,6 +161,10 @@ pub struct Stem {
     /// It starts this much after the start of the song's audio.
     pub offset_secs: f64,
     pub mute: bool,
+    /// How long the file is. Measured by the window for the engine; not part of
+    /// the show file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secs: Option<f64>,
 }
 
 impl Default for Stem {
@@ -172,6 +176,7 @@ impl Default for Stem {
             gain_db: 0.0,
             offset_secs: 0.0,
             mute: false,
+            secs: None,
         }
     }
 }

@@ -76,3 +76,5 @@
 - 2026-12-24: Zeitleiste zoomt mit Cmd/Ctrl + Mausrad, nicht mit dem Mausrad allein – das scrollt weiter die Seite.
 - 2026-12-24: Beschädigte Stellen in Audiodateien werden zu Stille gleicher Länge (Rest bleibt auf dem Raster) statt den Export abzubrechen; WAV über 4 GB wird vorher abgelehnt statt RF64 zu schreiben (nicht jedes Rig liest das).
 - 2026-12-24: „Duplicate“ und doppelte Songs aus Blueprint bekommen keinen Timecode-Start: Zwei Songs an einer Stelle kann der Timecode nicht unterscheiden.
+- 2026-12-25: Songs ohne Taktzahl enden mit ihrem Audio. Das Fenster misst die Dateien (`app_lengths.rs`, alle 5 s auf Änderungen) und gibt die Längen der Engine in `Stem.secs` mit; in der Showdatei stehen sie nicht.
+- 2026-12-25: „All audio, no click“ ist ein Zusatz am Kanal-Inhalt (`no_click`, Standard aus), damit bestehende Exporte gleich bleiben.

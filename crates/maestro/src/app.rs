@@ -106,6 +106,8 @@ pub struct App {
     pub(crate) tempo_job: Option<crate::app_tempo::TempoJob>,
     /// Lengths for the setlist, worked out once per change.
     pub(crate) lengths: std::collections::HashMap<Id, (Song, f64)>,
+    /// How long the songs' audio is.
+    pub(crate) audio_lengths: crate::app_lengths::Lengths,
     pub(crate) seen_selected: Option<Id>,
     /// The engine does not have the latest edit yet.
     load_at: Option<Instant>,
@@ -166,6 +168,7 @@ impl App {
             lengths: Default::default(),
             seen_selected: None,
             load_at: None,
+            audio_lengths: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             ndi_sent: None,
@@ -398,19 +401,30 @@ impl App {
                 unsaved: doc.dirty,
                 errors,
                 warnings,
-                files: Vec::new(),
+                files: crate::app_lengths::files(&doc.show, &self.dir()),
             });
         } else {
             crate::suite_status::set(Default::default());
         }
     }
 
+    /// The show's folder.
+    pub(crate) fn dir(&self) -> PathBuf {
+        let d = self.doc.as_ref().and_then(|d| d.path.parent());
+        d.map(Path::to_path_buf).unwrap_or_default()
+    }
+
     fn load_engine(&mut self) {
         self.load_at = None;
         let Some(d) = &self.doc else { return };
+        let dir = self.dir();
+        let mut show = d.show.clone();
+        for s in &mut show.songs {
+            *s = self.audio_lengths.measured(s, &dir);
+        }
         let load = ToEngine::Load {
-            show: Box::new(d.show.clone()),
-            dir: d.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            show: Box::new(show),
+            dir,
         };
         self.send(load);
     }
@@ -550,6 +564,13 @@ impl App {
                 self.redo();
             } else if undo {
                 self.undo();
+            }
+        }
+        let dir = self.dir();
+        if let Some(d) = &self.doc {
+            if self.audio_lengths.update(&d.show, &dir, ctx) {
+                self.lengths.clear();
+                self.load_at.get_or_insert_with(Instant::now);
             }
         }
         if let Some(t) = self.load_at {

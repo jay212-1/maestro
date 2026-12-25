@@ -14,6 +14,9 @@ pub enum Content {
     Stems {
         role: String,
         side: Side,
+        /// Of all of them: without those with the role Click.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_click: bool,
     },
     Silence,
 }
@@ -24,8 +27,13 @@ impl Content {
             Content::Click => "Click".into(),
             Content::Cues => "Cues".into(),
             Content::ClickCues => "Click + cues".into(),
-            Content::Stems { role, side } => {
+            Content::Stems {
+                role,
+                side,
+                no_click,
+            } => {
                 let what = match role.trim() {
+                    "" if *no_click => "All audio, no click".to_string(),
                     "" => "All audio".to_string(),
                     r => r.to_string(),
                 };
@@ -223,6 +231,7 @@ impl Preset {
         let stems = |role: &str, side: Side| Content::Stems {
             role: role.into(),
             side,
+            no_click: role.is_empty(),
         };
         match self {
             Preset::Stereo => vec![ch("Click", Content::Click), ch("Cues", Content::Cues)],
@@ -337,7 +346,7 @@ mod tests {
         assert_eq!(e.channels[2].content.label(), "Pads L");
         assert_eq!(
             Preset::WithSong.channels()[0].content.label(),
-            "All audio L"
+            "All audio, no click L"
         );
     }
 

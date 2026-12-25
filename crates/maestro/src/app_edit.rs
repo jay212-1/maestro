@@ -100,11 +100,12 @@ pub(crate) fn color(name: &str) -> egui::Color32 {
 pub(crate) fn length_of(
     known: &mut std::collections::HashMap<mae_core::show::Id, (Song, f64)>,
     s: &Song,
+    (audio, dir): (&crate::app_lengths::Lengths, &std::path::Path),
 ) -> f64 {
     match known.get(&s.id) {
         Some((was, len)) if was == s => *len,
         _ => {
-            let len = Timeline::new(s).end;
+            let len = Timeline::new(&audio.measured(s, dir)).end;
             known.insert(s.id, (s.clone(), len));
             len
         }
@@ -258,6 +259,7 @@ fn show_row(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
 
 impl App {
     pub(crate) fn setlist_edit(&mut self, ui: &mut Ui) {
+        let dir = self.dir();
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
         let songs = &mut doc.show.songs;
@@ -342,7 +344,7 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, s) in songs.iter().enumerate() {
-                let len = length_of(lengths, s);
+                let len = length_of(lengths, s, (&self.audio_lengths, &dir));
                 let (line, len) = crate::app_timeline::setlist_line(s, len, rate);
                 let st = RowState {
                     on: edit == Some(s.id),
@@ -809,6 +811,7 @@ fn song_head(ui: &mut Ui, song: &mut Song, time: &Timeline, place: usize, shared
     }
     let mut facts = vec![crate::app_timeline::tempo_line(song)];
     facts.push(match song.bars {
+        0 if song.stems.iter().any(|s| !s.mute) => "as long as its audio".into(),
         0 => "until stopped".into(),
         n => format!("{n} bars, {}", mmss(time.end)),
     });
@@ -878,6 +881,7 @@ fn legend(ui: &mut Ui) {
 }
 
 fn click_settings(ui: &mut Ui, song: &mut Song, time: &Timeline) {
+    let audio = song.stems.iter().any(|s| !s.mute);
     Grid::new("click")
         .num_columns(2)
         .spacing([12.0, 8.0])
@@ -888,15 +892,19 @@ fn click_settings(ui: &mut Ui, song: &mut Song, time: &Timeline) {
                     DragValue::new(&mut song.bars)
                         .range(0..=MAX_BARS)
                         .custom_formatter(|n, _| match n as u32 {
+                            0 if audio => "as the audio".into(),
                             0 => "until stopped".into(),
                             n => n.to_string(),
                         })
                         .custom_parser(|s| match s.trim() {
-                            "until stopped" => Some(0.0),
+                            "until stopped" | "as the audio" => Some(0.0),
                             s => s.parse().ok(),
                         }),
                 )
-                .on_hover_text("0: the click runs until it is stopped");
+                .on_hover_text(
+                    "0: the song ends with its audio; without audio the click runs until it is \
+                     stopped",
+                );
                 ui.label("bars");
                 if song.bars > 0 {
                     ui.label(RichText::new(mmss(time.end)).color(theme::MUTED))

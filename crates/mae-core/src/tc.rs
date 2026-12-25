@@ -82,7 +82,7 @@ pub fn overlaps(show: &Show) -> Vec<(Id, Id)> {
     let mut all: Vec<_> = show
         .songs
         .iter()
-        .filter(|s| s.bars > 0)
+        .filter(|s| s.bars > 0 || s.stems.iter().any(|t| !t.mute && t.secs.is_some()))
         .filter(|s| !s.is_text())
         .filter_map(|s| {
             let start = tc_secs(s.tc_start?, show.rate);

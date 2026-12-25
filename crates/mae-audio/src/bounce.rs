@@ -59,10 +59,17 @@ fn takes(c: &Content) -> Takes {
 /// Does a channel play this stem, and which side of it.
 fn stem_side(c: &Content, role: &str) -> Option<Side> {
     match c {
-        Content::Stems { role: r, side }
-            if r.trim().is_empty() || r.trim().eq_ignore_ascii_case(role.trim()) =>
-        {
-            Some(*side)
+        Content::Stems {
+            role: r,
+            side,
+            no_click,
+        } => {
+            let (r, role) = (r.trim(), role.trim());
+            let plays = match r {
+                "" => !(*no_click && role.eq_ignore_ascii_case("click")),
+                r => r.eq_ignore_ascii_case(role),
+            };
+            plays.then_some(*side)
         }
         _ => None,
     }
@@ -435,7 +442,20 @@ mod tests {
         let stems = |role: &str, side| Content::Stems {
             role: role.into(),
             side,
+            no_click: false,
         };
+        let no_click = Content::Stems {
+            role: String::new(),
+            side: Side::Both,
+            no_click: true,
+        };
+        assert_eq!(stem_side(&no_click, " click "), None);
+        assert_eq!(stem_side(&no_click, "Clicks"), Some(Side::Both));
+        assert_eq!(stem_side(&stems("", Side::Both), "Click"), Some(Side::Both));
+        assert_eq!(
+            stem_side(&stems("Click", Side::Both), "click"),
+            Some(Side::Both)
+        );
         let chs = channels(&[
             stems("pads", Side::Left),
             stems("", Side::Right),

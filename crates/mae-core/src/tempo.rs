@@ -4,7 +4,7 @@
 use crate::show::{Song, Tempo, TempoMode, BPM, MAX_BARS};
 
 /// A song without a length ends here.
-const OPEN_END: f64 = 1800.0;
+pub const OPEN_END: f64 = 1800.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Beat {
@@ -84,6 +84,19 @@ fn seconds(q: f64, all: f64, a: f64, b: f64) -> f64 {
     }
 }
 
+/// Where a song without a length ends: with its audio (seconds of it), if that is known.
+fn audio_end(song: &Song) -> Option<f64> {
+    if song.bars > 0 {
+        return None;
+    }
+    song.stems
+        .iter()
+        .filter(|s| !s.mute)
+        .filter_map(|s| Some(s.offset_secs + s.secs?))
+        .filter(|e| e.is_finite() && *e > 0.0)
+        .reduce(f64::max)
+}
+
 impl Timeline {
     pub fn new(song: &Song) -> Timeline {
         let mut out = match song.mode {
@@ -107,6 +120,11 @@ impl Timeline {
             out.end += shift;
         }
         out.audio = bar_one + shift - at;
+        if let Some(end) = audio_end(song).map(|e| out.audio + e) {
+            out.beats.retain(|b| b.t < end);
+            out.subs.retain(|t| *t < end);
+            out.end = end;
+        }
         out.place_cues(song);
         out
     }
@@ -434,6 +452,37 @@ mod tests {
         // Fewer than two beats: the tempo map.
         s.beats.truncate(1);
         assert_eq!(Timeline::new(&s).beats[0].beats_in_bar, 3);
+    }
+
+    #[test]
+    fn a_song_without_a_length_ends_with_its_audio() {
+        use crate::show::Stem;
+        let mut s = song(0, &[(1, 120.0, 4, 4, false)]);
+        s.count_in = 1;
+        let stem = |secs, offset_secs, mute| Stem {
+            secs,
+            offset_secs,
+            mute,
+            ..Stem::default()
+        };
+        s.stems = vec![
+            stem(Some(60.0), 0.0, false),
+            stem(Some(58.0), 5.0, false),
+            stem(Some(300.0), 0.0, true),
+            stem(None, 0.0, false),
+        ];
+        let t = Timeline::new(&s);
+        // A bar of count-in, then 63 s of audio.
+        near(t.audio, 2.0);
+        near(t.end, 65.0);
+        assert!(t.beats.last().unwrap().t < 65.0);
+        // With a number of bars that counts.
+        s.bars = 4;
+        near(Timeline::new(&s).end, 10.0);
+        // Not measured (yet): as before.
+        s.bars = 0;
+        s.stems.clear();
+        assert!(Timeline::new(&s).end >= OPEN_END);
     }
 
     #[test]

@@ -255,6 +255,7 @@ fn stems_of_any_rate_length_and_width_stay_with_the_click() {
             content: Content::Stems {
                 role: name.to_string(),
                 side: Side::Right,
+                no_click: false,
             },
             gain_db: 0.0,
         });

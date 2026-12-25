@@ -69,8 +69,13 @@ pub fn backup(path: &Path) -> std::io::Result<()> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+            // "Gala~x" is another show: only the time may follow.
+            p.extension().is_some_and(|e| e == EXTENSION)
+                && p.file_stem().is_some_and(|n| {
+                    n.to_string_lossy()
+                        .strip_prefix(&prefix)
+                        .is_some_and(|t| t.len() == 12 && t.bytes().all(|b| b.is_ascii_digit()))
+                })
         })
         .collect();
     old.sort();
@@ -133,6 +138,34 @@ mod tests {
         save(&show, &path).unwrap();
         assert_eq!(load(&path).unwrap(), show);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn backups_of_shows_with_similar_names_stay_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("Maestro backups");
+        fs::create_dir_all(&backups).unwrap();
+        let count = |start: &str| {
+            fs::read_dir(&backups)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(start))
+                .count()
+        };
+        for i in 0..25 {
+            fs::write(backups.join(format!("Gala~{i:012}.maestro")), "x").unwrap();
+            fs::write(backups.join(format!("Gala~x~{i:012}.maestro")), "x").unwrap();
+        }
+        let path = dir.path().join("Gala.maestro");
+        save(&Show::default(), &path).unwrap();
+        backup(&path).unwrap();
+        assert_eq!(count("Gala~x~"), 25, "the other show keeps its copies");
+        assert_eq!(count("Gala~"), 25 + BACKUPS);
+        let new = fs::read_dir(&backups).unwrap().flatten().any(|e| {
+            *e.file_name().to_string_lossy() > *"Gala~000000001000"
+                && e.metadata().unwrap().len() > 1
+        });
+        assert!(new, "the newest copy is there");
     }
 
     #[test]

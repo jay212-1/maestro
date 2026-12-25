@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0
+
+- A song without a number of bars ends with its audio on the timecode too: the screens go on to the next
+  song or black then, and not half an hour later. The setlist and SHOW show its length. Without audio it still
+  runs until it is stopped.
+- Export: "All audio, no click" leaves out the stems with the role Click, "All audio" still takes all of them.
+  The layout "Song L/R, click, cues" uses the new one, so a click track is not in the song as well. Exports set
+  up before stay as they were.
+- Pulse is told which audio files are missing.
+- The 20 backup copies of a show no longer push out those of a show with a similar name ("Gala" and "Gala~x").
+
 ## 1.3.0
 
 New look:

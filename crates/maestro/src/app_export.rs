@@ -75,15 +75,26 @@ fn content_menu(ui: &mut Ui, id: usize, c: &mut Content, roles: &[String]) {
                 Content::Stems { side, .. } => *side,
                 _ => Side::Both,
             };
-            let all = Content::Stems {
-                role: String::new(),
-                side,
-            };
-            ui.selectable_value(c, all, "All audio");
+            for (no_click, text, hint) in [
+                (
+                    true,
+                    "All audio, no click",
+                    "Every stem but those with the role Click",
+                ),
+                (false, "All audio", "Every stem, click tracks too"),
+            ] {
+                let all = Content::Stems {
+                    role: String::new(),
+                    side,
+                    no_click,
+                };
+                ui.selectable_value(c, all, text).on_hover_text(hint);
+            }
             for r in roles {
                 let v = Content::Stems {
                     role: r.clone(),
                     side,
+                    no_click: false,
                 };
                 ui.selectable_value(c, v, r.as_str());
             }

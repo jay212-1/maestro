@@ -112,6 +112,7 @@ impl App {
         let mut pick = None;
         let Some(doc) = &self.doc else { return };
         let rate = doc.show.rate;
+        let dir = self.dir();
         let lengths = &mut self.lengths;
         look::section(ui, "Setlist");
         if doc.show.songs.is_empty() {
@@ -120,7 +121,7 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, s) in doc.show.songs.iter().enumerate() {
-                let len = crate::app_edit::length_of(lengths, s);
+                let len = crate::app_edit::length_of(lengths, s, (&self.audio_lengths, &dir));
                 let (line, len) = crate::app_timeline::setlist_line(s, len, rate);
                 let st = RowState {
                     on: selected == Some(s.id),
@@ -293,7 +294,8 @@ impl App {
         };
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let open = self.song(Some(p.song)).is_some_and(|s| s.bars == 0);
+                let open = self.song(Some(p.song)).is_some_and(|s| s.bars == 0)
+                    && p.length >= mae_core::tempo::OPEN_END;
                 let time = match open {
                     true => mmss(p.secs),
                     false => format!("-{}", mmss((p.length - p.secs).ceil())),

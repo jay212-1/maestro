@@ -42,6 +42,7 @@ pub fn start(
     let stems = |side| Content::Stems {
         role: String::new(),
         side,
+        no_click: false,
     };
     let ch = |content| Channel {
         name: String::new(),
