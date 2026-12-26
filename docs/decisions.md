@@ -78,3 +78,4 @@
 - 2026-12-24: „Duplicate“ und doppelte Songs aus Blueprint bekommen keinen Timecode-Start: Zwei Songs an einer Stelle kann der Timecode nicht unterscheiden.
 - 2026-12-25: Songs ohne Taktzahl enden mit ihrem Audio. Das Fenster misst die Dateien (`app_lengths.rs`, alle 5 s auf Änderungen) und gibt die Längen der Engine in `Stem.secs` mit; in der Showdatei stehen sie nicht.
 - 2026-12-25: „All audio, no click“ ist ein Zusatz am Kanal-Inhalt (`no_click`, Standard aus), damit bestehende Exporte gleich bleiben.
+- 2026-12-26: Das Linux-Programm wird mit cargo-zigbuild gegen glibc 2.31 gebaut (wie der Launcher), damit es auf Ubuntu ab 22.04 läuft; ein normaler Bau auf Arch verlangt die neueste glibc. Den Fensterrahmen unter GNOME/Wayland zeichnet winit selbst (`wayland-csd-adwaita`, nur unter Linux), dort gibt es keinen vom System.

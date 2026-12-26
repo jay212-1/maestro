@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1
+
+- **Linux:** runs on Ubuntu 22.04 and newer (and other distributions from glibc 2.31 on), not only on the newest
+  ones like Arch.
+- On desktops that leave the window frame to the program (Ubuntu's GNOME under Wayland) the window has a proper
+  title bar with its name and the usual buttons.
+
 ## 1.4.0
 
 - A song without a number of bars ends with its audio on the timecode too: the screens go on to the next
