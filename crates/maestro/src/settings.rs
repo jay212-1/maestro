@@ -67,6 +67,7 @@ pub enum Sort {
 pub struct Defaults {
     pub click: Option<Click>,
     pub export: Option<Export>,
+    pub screen: Option<mae_core::show::Screen>,
 }
 
 /// Where songs go unless another folder is chosen: Documents/Maestro. With
@@ -143,7 +144,7 @@ impl Settings {
         self.folder.clone().unwrap_or_else(default_dir)
     }
 
-    /// An empty project with the click and the export of the song closed last.
+    /// An empty project with the click, the export and the video's look of the song closed last.
     pub(crate) fn blank(&self) -> Show {
         let mut show = Show::default();
         if let Some(click) = self.defaults.click {
@@ -151,6 +152,9 @@ impl Settings {
         }
         if let Some(export) = &self.defaults.export {
             show.export = export.clone();
+        }
+        if let Some(screen) = self.defaults.screen {
+            show.screen = screen;
         }
         show
     }

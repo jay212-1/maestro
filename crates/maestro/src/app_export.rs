@@ -1,4 +1,5 @@
-//! The Export window: which channels carry what, the format, the folder. One
+//! The Export window: audio files (which channels carry what, the format), the
+//! conductor screen as a video, the folder. One
 //! song (the open one) or several closed ones, each with its own settings; the
 //! export runs beside the window.
 
@@ -9,8 +10,8 @@ use crate::ui_buttons::{button, icon_only, Icon};
 use crate::ui_kit::{meta, sp, status_mark, strong, ts, Status};
 use egui::{Color32, ComboBox, DragValue, Grid, Label, RichText, TextEdit, Ui};
 use mae_audio::export::{Names, Report};
-use mae_core::export::{Channel, Content, Export, Format, Preset, Side};
-use mae_core::show::Show;
+use mae_core::export::{Channel, Content, Export, Format, Preset, Side, Sound, Video};
+use mae_core::show::{Item, Place, Show, MAX_ITEM, MIN_ITEM};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +23,20 @@ pub struct ExportWindow {
     /// Songs of the list, exported without being opened, and what became of
     /// them (while they are exported the job knows it). None: the open song.
     several: Option<Vec<Row>>,
+    page: Page,
+    /// Whether there is an FFmpeg to make videos with; looked for once.
+    ffmpeg: Option<bool>,
 }
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Page {
+    #[default]
+    Audio,
+    Video,
+}
+
+/// Making a video takes this many times as long as an audio file (progress).
+const VIDEO_WORK: u64 = 9;
 
 /// An export that is running.
 pub struct ExportJob {
@@ -171,6 +185,230 @@ fn content_menu(ui: &mut Ui, id: usize, c: &mut Content, roles: &[String]) {
     }
 }
 
+const NO_FFMPEG: &str = "FFmpeg is missing, it makes the video: install Maestro again";
+
+/// What will be made, in words.
+fn what(e: &Export) -> &'static str {
+    match (e.audio, e.video.on) {
+        (true, true) => "Audio files and the video",
+        (true, false) => "Audio files",
+        _ => "The video",
+    }
+}
+
+fn audio_page(ui: &mut Ui, e: &mut Export, roles: &[String]) {
+    ui.checkbox(&mut e.audio, "Make audio files");
+    if !e.audio {
+        return;
+    }
+    look::section(ui, "Channels");
+    let mut gone = None;
+    let mut up = None;
+    Grid::new("export channels")
+        .num_columns(5)
+        .spacing([10.0, 6.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for h in ["", "Name", "Carries", "Gain", ""] {
+                ui.label(meta(h));
+            }
+            ui.end_row();
+            let n = e.channels.len();
+            for (i, c) in e.channels.iter_mut().enumerate() {
+                ui.label(format!("{}", i + 1));
+                ui.add_sized([110.0, 26.0], TextEdit::singleline(&mut c.name));
+                ui.horizontal(|ui| content_menu(ui, i, &mut c.content, roles));
+                ui.add(
+                    DragValue::new(&mut c.gain_db)
+                        .range(-60.0..=12.0)
+                        .speed(0.1)
+                        .suffix(" dB"),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(i > 0, icon_only(Icon::Up, "Up").quiet().small())
+                        .clicked()
+                    {
+                        up = Some(i);
+                    }
+                    if ui
+                        .add_enabled(i + 1 < n, icon_only(Icon::Down, "Down").quiet().small())
+                        .clicked()
+                    {
+                        up = Some(i + 1);
+                    }
+                    if ui
+                        .add(look::remove(Icon::Trash, "Remove channel"))
+                        .clicked()
+                    {
+                        gone = Some(i);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    if let Some(i) = gone {
+        e.channels.remove(i);
+    }
+    if let Some(i) = up {
+        e.channels.swap(i - 1, i);
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                e.channels.len() < 64,
+                button(Icon::Plus, "Add channel").small(),
+            )
+            .clicked()
+        {
+            e.channels.push(Channel::default());
+        }
+        ComboBox::from_id_salt("preset")
+            .selected_text("Start from a layout…")
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for p in Preset::ALL {
+                    if ui.selectable_label(false, p.label()).clicked() {
+                        e.channels = p.channels();
+                    }
+                }
+            });
+    });
+
+    look::section(ui, "Files");
+    ui.horizontal(|ui| {
+        look::choice(ui, &mut e.format, Format::Wav, Icon::Sound, "WAV");
+        look::choice(ui, &mut e.format, Format::Mp3, Icon::Music, "MP3");
+        ui.add_space(12.0);
+        ComboBox::from_id_salt("rate")
+            .selected_text(format!("{:.1} kHz", f64::from(e.rate) / 1000.0))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut e.rate, 48_000, "48.0 kHz");
+                ui.selectable_value(&mut e.rate, 44_100, "44.1 kHz");
+            });
+        match e.format {
+            Format::Wav => {
+                ui.selectable_value(&mut e.bits, 24, "24 bit");
+                ui.selectable_value(&mut e.bits, 16, "16 bit");
+            }
+            Format::Mp3 => {
+                ComboBox::from_id_salt("kbps")
+                    .selected_text(format!("{} kbit/s", e.kbps))
+                    .show_ui(ui, |ui| {
+                        for k in mae_audio::mp3::KBPS {
+                            ui.selectable_value(&mut e.kbps, k, format!("{k} kbit/s"));
+                        }
+                    });
+            }
+        }
+    });
+    ui.checkbox(&mut e.split, "Each channel a file of its own (mono)");
+}
+
+/// A part of the screen: on or off, where, how tall.
+fn item(ui: &mut Ui, name: &str, item: &mut Item) {
+    ui.checkbox(&mut item.on, name);
+    ui.add_enabled_ui(item.on, |ui| {
+        ComboBox::from_id_salt(("place", name))
+            .width(130.0)
+            .selected_text(item.place.label())
+            .show_ui(ui, |ui| {
+                for p in Place::ALL {
+                    ui.selectable_value(&mut item.place, p, p.label());
+                }
+            });
+    });
+    ui.add_enabled_ui(item.on, |ui| {
+        let size = egui::Slider::new(&mut item.size, MIN_ITEM..=MAX_ITEM);
+        ui.add(size.suffix(" %").step_by(1.0))
+            .on_hover_text("Height of the text, part of the picture's height");
+    });
+    ui.end_row();
+}
+
+/// The conductor screen as a video. `heard`: where the song is being played.
+fn video_page(ui: &mut Ui, show: &mut Show, heard: Option<f64>, has_ffmpeg: bool) {
+    ui.checkbox(
+        &mut show.export.video.on,
+        "Make a video of the conductor screen (MP4)",
+    );
+    if !show.export.video.on {
+        ui.label(meta(
+            "Bar and beat, cues and streamers on black, as long as the audio file: start both together.",
+        ));
+        return;
+    }
+    if !has_ffmpeg {
+        look::state(ui, theme::WARN, NO_FFMPEG);
+    }
+    let v = show.export.video;
+    if let Some(song) = show.songs.iter().find(|s| !s.is_text()) {
+        let time = mae_core::tempo::Timeline::new(song);
+        let secs = heard.unwrap_or_else(|| crate::video::sample(song, &time));
+        let scene = crate::video::scene(song, &time, show.screen, secs);
+        let h = (ui.ctx().content_rect().height() * 0.27).clamp(150.0, 240.0);
+        let w = h * v.width as f32 / v.height.max(1) as f32;
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+            crate::video::paint(&ui.painter().with_clip_rect(r), r, &scene);
+        });
+    }
+    look::section(ui, "Picture");
+    let s = &mut show.screen;
+    Grid::new("video items")
+        .num_columns(3)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            item(ui, "Bar and beat", &mut s.bar_beat);
+            item(ui, "Cue", &mut s.cue_text);
+            item(ui, "Next cue", &mut s.next_cue);
+            item(ui, "Song and cue number", &mut s.song_line);
+            ui.checkbox(&mut s.beat_lights, "Beat lights");
+            ui.label("Streamer width");
+            ui.add(
+                egui::Slider::new(&mut s.streamer_width, 0.5..=8.0)
+                    .suffix(" %")
+                    .step_by(0.5),
+            )
+            .on_hover_text("Each cue has its own streamer, set in the list of cues");
+            ui.end_row();
+        });
+    look::section(ui, "File");
+    let v = &mut show.export.video;
+    ui.horizontal(|ui| {
+        let size = |(w, h): (u32, u32)| format!("{w} × {h}");
+        ComboBox::from_id_salt("video size")
+            .width(120.0)
+            .selected_text(size((v.width, v.height)))
+            .show_ui(ui, |ui| {
+                for s in Video::SIZES {
+                    if ui
+                        .selectable_label(s == (v.width, v.height), size(s))
+                        .clicked()
+                    {
+                        (v.width, v.height) = s;
+                    }
+                }
+            });
+        ComboBox::from_id_salt("video fps")
+            .width(80.0)
+            .selected_text(format!("{} fps", v.fps))
+            .show_ui(ui, |ui| {
+                for f in Video::FPS {
+                    ui.selectable_value(&mut v.fps, f, format!("{f} fps"));
+                }
+            });
+        ComboBox::from_id_salt("video sound")
+            .width(150.0)
+            .selected_text(v.sound.label())
+            .show_ui(ui, |ui| {
+                for s in Sound::ALL {
+                    ui.selectable_value(&mut v.sound, s, s.label());
+                }
+            });
+    });
+}
+
 /// What the window wants done.
 enum Do {
     Run,
@@ -201,122 +439,33 @@ impl App {
     /// The open song: its settings.
     fn song_window(&mut self, ctx: &egui::Context) {
         let dir = self.dir();
+        let heard = self.heard();
         let Some(doc) = &mut self.doc else {
             self.export = None;
             return;
         };
         let before = doc.show.clone();
         let roles = roles(&doc.show);
+        let Some(window) = &mut self.export else {
+            return;
+        };
+        let has_ffmpeg = *window
+            .ffmpeg
+            .get_or_insert_with(|| crate::video::ffmpeg().is_some());
+        let page = &mut window.page;
         let mut todo = None;
         let job = self.export_job.as_ref();
-        let open = look::dialog(ctx, Icon::Export, "Export audio files", 700.0, |ui| {
+        let open = look::dialog(ctx, Icon::Export, "Export", 700.0, |ui| {
             let show = &mut doc.show;
-            look::section(ui, "Channels");
-            let e = &mut show.export;
-            let mut gone = None;
-            let mut up = None;
-            Grid::new("export channels")
-                .num_columns(5)
-                .spacing([10.0, 6.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for h in ["", "Name", "Carries", "Gain", ""] {
-                        ui.label(meta(h));
-                    }
-                    ui.end_row();
-                    let n = e.channels.len();
-                    for (i, c) in e.channels.iter_mut().enumerate() {
-                        ui.label(format!("{}", i + 1));
-                        ui.add_sized([110.0, 26.0], TextEdit::singleline(&mut c.name));
-                        ui.horizontal(|ui| content_menu(ui, i, &mut c.content, &roles));
-                        ui.add(
-                            DragValue::new(&mut c.gain_db)
-                                .range(-60.0..=12.0)
-                                .speed(0.1)
-                                .suffix(" dB"),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(i > 0, icon_only(Icon::Up, "Up").quiet().small())
-                                .clicked()
-                            {
-                                up = Some(i);
-                            }
-                            if ui
-                                .add_enabled(
-                                    i + 1 < n,
-                                    icon_only(Icon::Down, "Down").quiet().small(),
-                                )
-                                .clicked()
-                            {
-                                up = Some(i + 1);
-                            }
-                            if ui
-                                .add(look::remove(Icon::Trash, "Remove channel"))
-                                .clicked()
-                            {
-                                gone = Some(i);
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-            if let Some(i) = gone {
-                e.channels.remove(i);
-            }
-            if let Some(i) = up {
-                e.channels.swap(i - 1, i);
-            }
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        e.channels.len() < 64,
-                        button(Icon::Plus, "Add channel").small(),
-                    )
-                    .clicked()
-                {
-                    e.channels.push(Channel::default());
-                }
-                ComboBox::from_id_salt("preset")
-                    .selected_text("Start from a layout…")
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        for p in Preset::ALL {
-                            if ui.selectable_label(false, p.label()).clicked() {
-                                e.channels = p.channels();
-                            }
-                        }
-                    });
+                look::choice(ui, page, Page::Audio, Icon::Sound, "Audio files");
+                look::choice(ui, page, Page::Video, Icon::Screen, "Conductor video");
             });
-
-            look::section(ui, "Files");
-            ui.horizontal(|ui| {
-                look::choice(ui, &mut e.format, Format::Wav, Icon::Sound, "WAV");
-                look::choice(ui, &mut e.format, Format::Mp3, Icon::Music, "MP3");
-                ui.add_space(12.0);
-                ComboBox::from_id_salt("rate")
-                    .selected_text(format!("{:.1} kHz", f64::from(e.rate) / 1000.0))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut e.rate, 48_000, "48.0 kHz");
-                        ui.selectable_value(&mut e.rate, 44_100, "44.1 kHz");
-                    });
-                match e.format {
-                    Format::Wav => {
-                        ui.selectable_value(&mut e.bits, 24, "24 bit");
-                        ui.selectable_value(&mut e.bits, 16, "16 bit");
-                    }
-                    Format::Mp3 => {
-                        ComboBox::from_id_salt("kbps")
-                            .selected_text(format!("{} kbit/s", e.kbps))
-                            .show_ui(ui, |ui| {
-                                for k in mae_audio::mp3::KBPS {
-                                    ui.selectable_value(&mut e.kbps, k, format!("{k} kbit/s"));
-                                }
-                            });
-                    }
-                }
-            });
-            ui.checkbox(&mut e.split, "Each channel a file of its own (mono)");
+            ui.add_space(sp::S);
+            match page {
+                Page::Audio => audio_page(ui, &mut show.export, &roles),
+                Page::Video => video_page(ui, show, heard, has_ffmpeg),
+            }
 
             look::section(ui, "Folder");
             let to = folder(&dir, &show.export);
@@ -350,7 +499,9 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 None => {
-                    let problem = show.export.problem();
+                    let problem = show.export.problem().or_else(|| {
+                        (show.export.video.on && !has_ffmpeg).then(|| NO_FFMPEG.to_string())
+                    });
                     ui.horizontal(|ui| {
                         let b = button(Icon::Export, "Export files").primary();
                         if ui
@@ -361,6 +512,8 @@ impl App {
                         }
                         if let Some(p) = &problem {
                             look::state(ui, theme::WARN, p);
+                        } else {
+                            ui.label(meta(what(&show.export)));
                         }
                     });
                 }
@@ -475,6 +628,16 @@ impl App {
         }
     }
 
+    /// The program ends: the export stops and clears up what is half made.
+    pub(crate) fn end_export(&mut self) {
+        self.stop_export();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while self.export_job.is_some() && std::time::Instant::now() < until {
+            self.poll_export();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn stop_export(&self) {
         if let Some(j) = &self.export_job {
             j.shared.cancel.store(true, Ordering::Relaxed);
@@ -504,6 +667,7 @@ impl App {
             if j.several {
                 self.export = Some(ExportWindow {
                     several: Some(Vec::new()),
+                    ..ExportWindow::default()
                 });
             }
             self.say("An export is running already".into(), theme::WARN);
@@ -524,6 +688,7 @@ impl App {
         if self.start_job(songs, true) {
             self.export = Some(ExportWindow {
                 several: Some(Vec::new()),
+                ..ExportWindow::default()
             });
         }
     }
@@ -763,17 +928,51 @@ fn export_one(
             false => problems.join("; "),
         });
     }
-    let mut r = mae_audio::export::run(
-        &show.export,
-        planned,
-        &to,
-        names,
-        &shared.cancel,
-        |done, all| {
+    let e = &show.export;
+    if let Some(p) = e.problem() {
+        return Err(p);
+    }
+    let video = if e.video.on { VIDEO_WORK } else { 0 };
+    let sound = u64::from(e.audio);
+    let mut r = Report::default();
+    if e.audio {
+        let planned = planned.clone();
+        r = mae_audio::export::run(e, planned, &to, names, &shared.cancel, |done, all| {
             shared.done.store(done, Ordering::Relaxed);
-            shared.all.store(all, Ordering::Relaxed);
-        },
-    )?;
+            shared.all.store(all * (1 + video), Ordering::Relaxed);
+        })?;
+    }
+    if e.video.on {
+        let all: u64 = planned.iter().map(|p| p.part.len).sum();
+        shared.all.store(all * (sound + video), Ordering::Relaxed);
+        let mut before = all * sound;
+        for p in &planned {
+            let Some(song) = show.songs.iter().find(|s| s.id == p.song.song) else {
+                continue;
+            };
+            let path = names.unique(&to, &p.name, "mp4");
+            let work = (p.part.len * video) as f64;
+            let stop = &shared.cancel;
+            let made = crate::video::make::make(e, show.screen, song, p, &path, stop, |f| {
+                let done = before + (work * f) as u64;
+                shared.done.store(done, Ordering::Relaxed);
+            });
+            before += p.part.len * video;
+            match made {
+                Ok(()) => {
+                    if !e.audio {
+                        r.songs.push((path.clone(), p.song.clone()));
+                    }
+                    r.files.push(path);
+                }
+                // The audio files are there: this is worth knowing, no more.
+                Err(err) if e.audio && !shared.stopped() => {
+                    problems.push(format!("no video: {err}"));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
     problems.append(&mut r.problems);
     r.problems = problems;
     let text = summary(&r);

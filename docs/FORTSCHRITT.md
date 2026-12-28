@@ -15,6 +15,7 @@
 | 1.0-3 – Tempo-Erkennung | fertig (0.14.0, 2026-12-13) |
 | 1.0-4 – Live-Click raus | fertig (1.0.0, 2026-12-13) |
 | 2.0 – ein Projekt pro Song, neue Tempo-Erkennung | fertig (2.0.0, 2026-12-28), nicht veröffentlicht |
+| 2.1 – Conductor-Screen als Video | fertig (2.1.0, 2026-12-28), nicht veröffentlicht |
 
 ## a – geprüft auf macOS (Intel)
 
@@ -201,3 +202,10 @@ Offen:
 - Windows und Linux bauen und ansehen.
 - Die offenen Punkte früherer Versionen zu Screens, NDI, LTC/MTC und Engine (samt 8-Stunden-Dauertest) sind mit diesen
   Teilen entfallen.
+
+## 2.1.0 – Conductor-Screen als Video
+
+- Test mit echtem FFmpeg (`crates/maestro/tests/video.rs`): Bildzahl genau wie die Länge des Songs, der Schlag wechselt im
+  richtigen Bild, Streamer an der richtigen Stelle, Ton in allen vier Arten; nach einem Abbruch bleibt nichts liegen.
+- Geschwindigkeit auf einem PC mit 12 Kernen, Song von 122 s: 1920 × 1080 mit 50 Bildern 37 s, 3840 × 2160 mit 60 Bildern 190 s.
+- Offen: Windows (H.264 über OpenH264, wie unter Linux geprüft).

@@ -107,9 +107,65 @@ pub enum Cut {
     Setlist,
 }
 
+/// What is heard in the video.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Sound {
+    #[default]
+    None,
+    /// The stems, without click tracks.
+    Song,
+    ClickCues,
+    All,
+}
+
+impl Sound {
+    pub const ALL: [Sound; 4] = [Sound::None, Sound::Song, Sound::ClickCues, Sound::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sound::None => "No sound",
+            Sound::Song => "Song",
+            Sound::ClickCues => "Click + cues",
+            Sound::All => "Song, click + cues",
+        }
+    }
+}
+
+/// The conductor screen as a video file.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct Video {
+    pub on: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub sound: Sound,
+}
+
+impl Video {
+    pub const SIZES: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (3840, 2160), (1024, 768)];
+    pub const FPS: [u32; 5] = [24, 25, 30, 50, 60];
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Video {
+            on: false,
+            width: 1920,
+            height: 1080,
+            fps: 50,
+            sound: Sound::None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Export {
+    /// Audio files are made.
+    pub audio: bool,
+    pub video: Video,
     pub channels: Vec<Channel>,
     pub format: Format,
     /// 44100 or 48000.
@@ -133,6 +189,8 @@ pub struct Export {
 impl Default for Export {
     fn default() -> Self {
         Export {
+            audio: true,
+            video: Video::default(),
             channels: Preset::Stereo.channels(),
             format: Format::Wav,
             rate: 48_000,
@@ -165,6 +223,13 @@ impl Export {
             true => self.gap_secs.clamp(0.0, 600.0),
             false => 5.0,
         };
+        let v = &mut self.video;
+        if !Video::SIZES.contains(&(v.width, v.height)) {
+            (v.width, v.height) = (1920, 1080);
+        }
+        if !Video::FPS.contains(&v.fps) {
+            v.fps = 50;
+        }
         for c in &mut self.channels {
             if !c.gain_db.is_finite() {
                 c.gain_db = 0.0;
@@ -182,6 +247,9 @@ impl Export {
 
     /// What keeps the export from being made.
     pub fn problem(&self) -> Option<String> {
+        if !self.audio {
+            return (!self.video.on).then(|| "Choose audio files, a video or both".into());
+        }
         if self.channels.is_empty() {
             return Some("Add a channel first".into());
         }
@@ -318,6 +386,20 @@ fn clean(name: &str) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_or_video_or_both() {
+        // A file from before the video: audio as ever.
+        let mut e: Export = serde_json::from_str(r#"{"video":{"width":7,"fps":0}}"#).unwrap();
+        e.repair();
+        assert!(e.audio && e.video == Video::default());
+        e.channels.clear();
+        assert!(e.problem().is_some());
+        e.audio = false;
+        assert!(e.problem().is_some());
+        e.video.on = true;
+        assert_eq!(e.problem(), None);
+    }
 
     #[test]
     fn mp3_takes_two_channels_at_most() {

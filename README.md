@@ -9,15 +9,17 @@ count-in. Maestro detects the tempo, also of a band that plays freely; where the
 and detect again: your beats lead the way. A song can be listened to with its click.
 
 Export writes WAV (up to 64 channels) or MP3, one song or several, each channel carrying the click, the
-cues, both, stems of a role (pads, backing vocals …) or silence – for Show Master or a playback rig. Maestro
-plays nothing during the show.
+cues, both, stems of a role (pads, backing vocals …) or silence – for Show Master or a playback rig. The
+conductor screen (bar and beat, cues, streamers) can be exported as an MP4 of the same length. Maestro plays
+nothing during the show.
 
 Shows made with Maestro 1.x open too: one with several songs is split into a file per song beside the old
-file, which stays as it is. The conductor screens, NDI and following timecode are gone with 2.0; who needs
+file, which stays as it is. The live conductor screens, NDI and following timecode are gone with 2.0; who needs
 them stays on 1.4. Songs can be imported from Blueprint. The guide (German):
 [docs/ANLEITUNG.md](docs/ANLEITUNG.md).
 
-MP3 files are written with LAME (LGPL); see [NOTICE](NOTICE).
+MP3 files are written with LAME (LGPL); see [NOTICE](NOTICE). Videos are written by FFmpeg, which the packages
+bring along (see `packaging/FFMPEG.txt`); when built from source Maestro uses an installed `ffmpeg`.
 
 ## Install
 

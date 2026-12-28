@@ -9,3 +9,8 @@ version 2 or later (LGPL). Its source code is available from the LAME project an
 mp3lame-sys crate (https://crates.io/crates/mp3lame-sys); Maestro's own source code is public, so
 Maestro can be built again with a changed LAME. MPEG audio is decoded with Symphonia (MPL-2.0,
 https://github.com/pdeljanov/Symphonia).
+
+FFmpeg
+------
+The packages contain the program "ffmpeg" (https://ffmpeg.org), which Maestro starts to write the
+conductor video. It is not part of Maestro and has its own license: see FFMPEG.txt.

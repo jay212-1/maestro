@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "mae-audio"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "cpal",
  "hound",
@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "mae-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "dirs",
  "serde",
@@ -2028,14 +2028,14 @@ dependencies = [
 
 [[package]]
 name = "mae-tempo"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "rustfft",
 ]
 
 [[package]]
 name = "maestro"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -2047,6 +2047,7 @@ dependencies = [
  "mae-tempo",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "pollster 1.0.3",
  "rfd",
  "serde",
  "serde_json",
@@ -3492,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "sm-timecode"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",

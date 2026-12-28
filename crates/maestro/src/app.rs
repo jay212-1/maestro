@@ -330,6 +330,7 @@ impl App {
         let new = Defaults {
             click: Some(doc.show.click),
             export: Some(export),
+            screen: Some(doc.show.screen),
         };
         if self.settings.defaults != new {
             self.settings.defaults = new;
@@ -749,6 +750,7 @@ impl App {
         self.save();
         self.keep_defaults();
         self.stop_detect();
+        self.end_export();
         // Stops the sound.
         self.listener = None;
     }

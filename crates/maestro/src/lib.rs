@@ -22,6 +22,7 @@ pub mod suite_status;
 pub mod theme;
 pub mod ui_buttons;
 pub mod ui_kit;
+pub mod video;
 
 pub use app::App;
 

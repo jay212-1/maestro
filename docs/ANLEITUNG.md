@@ -132,8 +132,9 @@ getippten Schläge gelten nur, solange der Song offen ist.
 Oben im Song stehen **Title**, **Length** in Takten (0: Der Song endet mit seinem Audio), **Count-in** in Takten,
 **Clicks per beat** und **Notes**. Mit **Spoken** zählt eine Computerstimme den Count-In statt des Clicks.
 
-Unter **Cues and announcements** legt **Add cue** einen Cue an: Takt, Schlag, Nummer, Text und Farbe. Für die
-Ansage dazu:
+Unter **Cues and announcements** legt **Add cue** einen Cue an: Takt, Schlag, Nummer, Text und Farbe. **Streamer**
+ist die Linie, die im Conductor-Video bis zum Cue über das Bild läuft: an oder aus, wie viele Schläge vorher, Farbe.
+Für die Ansage dazu:
 
 - **Speak** lässt den Computer den Text sprechen. Die Stimme (Deutsch, Englisch, Französisch) wählst du bei
   **Voice**.
@@ -169,11 +170,23 @@ Unter **Click sound** wählst du den Klang und die Pegel für ersten Schlag, üb
 - **Files:** **WAV** mit 44,1 oder 48 kHz, 16 oder 24 Bit und bis zu 64 Kanälen, oder **MP3** mit höchstens zwei
   Kanälen pro Datei. **Each channel a file of its own (mono)** schreibt jeden Kanal als eigene Datei. Für Show Master nimm
   WAV: MP3 ist nicht sampelgenau.
+- **Conductor video** (zweite Seite des Fensters): das Bild für den Dirigenten als MP4, siehe unten.
 - **Folder:** ohne eigene Wahl der Ordner `Export` neben dem Song.
 
 **Export files** startet, **Stop** bricht ab. Die Datei heißt wie der Song, z. B. `Opening.wav`. Nur wenn ein Song
 eine Nummer hat (Feld **Number** neben **Clicks per beat**), steht sie davor. Die Datei beginnt mit dem Count-In oder mit dem
 Audio, wenn das früher anfängt.
+
+**Conductor-Video:** Auf der Seite **Conductor video** den Haken bei **Make a video of the conductor screen (MP4)**
+setzen. Das Video ist so lang wie die Audiodatei und beginnt mit ihr: beide zusammen starten, dann passt es.
+
+- **Picture:** **Bar and beat**, **Cue**, **Next cue** (mit Takten oder Schlägen bis dahin) und **Song and cue number**
+  kannst du abschalten, an neun Stellen setzen und in der Größe ändern. **Beat lights** sind die Felder am oberen Rand,
+  eins pro Schlag. **Streamer width** ist die Breite der Streamer. Die Vorschau läuft beim Anhören mit.
+- **File:** Bildgröße, Bilder pro Sekunde (50 lässt Streamer ruhig laufen) und Ton: **No sound**, **Song**,
+  **Click + cues** oder **Song, click + cues**.
+- Nur das Video? Auf der Seite **Audio files** den Haken bei **Make audio files** wegnehmen.
+- Ein Song von vier Minuten braucht in 1920 × 1080 ein bis zwei Minuten, in 3840 × 2160 deutlich länger.
 
 **Mehrere Songs:** In der Liste anhaken und **Export … songs** klicken. Jeder Song wird mit seinen eigenen
 Einstellungen exportiert, einer nach dem anderen. Das Fenster zeigt, was fertig ist und was nicht geklappt hat.
@@ -193,7 +206,7 @@ open to split**. Beim Öffnen fragt Maestro nach, dann:
   überschrieben.
 - Texte für den Conductor-Screen werden nicht übernommen. Sie stehen weiter in der alten Datei.
 
-Das gibt es in 2.0 nicht mehr: Conductor-Screens (Monitor und NDI), den Show-Modus, das Folgen auf Timecode und den
+Das gibt es in 2.0 nicht mehr: Conductor-Screens live (Monitor und NDI; als Video siehe Export), den Show-Modus, das Folgen auf Timecode und den
 Export der ganzen Setlist in einer Datei.
 
 ## 9. Grenzen

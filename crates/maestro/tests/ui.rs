@@ -1048,6 +1048,70 @@ fn a_song_is_exported() {
 
 /// Ticked in the list, each with its own settings; one that is gone does not
 /// stop the others.
+/// The conductor screen as a video, set up in the window and made.
+#[test]
+fn a_video_is_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_sized(dir.path(), 1280.0, 1000.0);
+    let path = dir.path().join("Midnight Train.maestro");
+    let cue = |bar, text: &str, color: &str| Cue {
+        bar,
+        text: text.into(),
+        color: color.into(),
+        streamer_color: color.into(),
+        ..Cue::default()
+    };
+    let mut show = Show {
+        songs: vec![Song {
+            id: 1,
+            title: "Midnight Train".into(),
+            bars: 4,
+            cues: vec![cue(1, "Verse", "blue"), cue(3, "Chorus", "orange")],
+            ..Song::default()
+        }],
+        ..Show::default()
+    };
+    (show.export.video.width, show.export.video.height) = (1280, 720);
+    show.export.video.fps = 25;
+    file::save(&show, &path).unwrap();
+    h.state_mut().open(&path);
+    settle(&mut h);
+    click(&mut h, "Export");
+    click(&mut h, "Conductor video");
+    shot(&mut h, "export-video-off");
+    click(&mut h, "Make a video of the conductor screen (MP4)");
+    for part in ["Bar and beat", "Next cue", "Beat lights", "Streamer width"] {
+        assert!(says(&h, part), "{part}");
+    }
+    shot(&mut h, "export-video");
+    // Only the video.
+    click(&mut h, "Audio files");
+    click(&mut h, "Make audio files");
+    shot(&mut h, "export-audio-off");
+    if maestro::video::ffmpeg().is_none() {
+        assert!(says(&h, "FFmpeg is missing"));
+        return;
+    }
+    click(&mut h, "Export files");
+    until(&mut h, "the export", |h| !h.state().exporting());
+    assert!(
+        says(&h, "Exported 1 file to"),
+        "{:?}",
+        h.state().notice_text()
+    );
+    let out = dir.path().join("Export");
+    assert!(out.join("Midnight Train.mp4").metadata().unwrap().len() > 1000);
+    assert!(!out.join("Midnight Train.wav").exists());
+    let summary = std::fs::read_to_string(out.join("Export summary.txt")).unwrap();
+    assert!(summary.contains("Midnight Train.mp4"), "{summary}");
+    // Ended in the middle of it: nothing half made stays.
+    std::fs::remove_dir_all(&out).unwrap();
+    click(&mut h, "Export files");
+    h.state_mut().on_exit();
+    let left = std::fs::read_dir(&out).map_or(0, |d| d.count());
+    assert_eq!(left, 0);
+}
+
 #[test]
 fn several_songs_are_exported() {
     let dir = tempfile::tempdir().unwrap();
@@ -1137,6 +1201,15 @@ fn the_song_page_fits_the_smallest_window() {
     h.get_by_label("Export files").scroll_to_me();
     settle(&mut h);
     shot(&mut h, "small-export-end");
+    assert!(window.contains_rect(h.get_by_label("Export files").rect()));
+    h.get_by_label("Conductor video").scroll_to_me();
+    settle(&mut h);
+    click(&mut h, "Conductor video");
+    click(&mut h, "Make a video of the conductor screen (MP4)");
+    shot(&mut h, "small-export-video");
+    h.get_by_label("Export files").scroll_to_me();
+    settle(&mut h);
+    shot(&mut h, "small-export-video-end");
     assert!(window.contains_rect(h.get_by_label("Export files").rect()));
 }
 

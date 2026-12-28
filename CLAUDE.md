@@ -3,8 +3,8 @@
 Click tracks with cues and announcements, one project per song, exported as audio files for Show Master or
 a playback rig – part of the Showtime Suite. Rust workspace, built like the other suite apps (Pulse, Show
 Master). **A crash, a click file off the grid or a lost song is a showstopper:** fewer features, but
-reliable ones. Since 1.0 Maestro plays no click live; since 2.0 it has no conductor screens, no NDI and no
-timecode input either, and is one process. `docs/PLAN-1.0.md` and `docs/PLAN.md` are history.
+reliable ones. Since 1.0 Maestro plays no click live; since 2.0 it has no live conductor screens, no NDI and no
+timecode input either, and is one process; since 2.1 the conductor screen is exported as a video. `docs/PLAN-1.0.md` and `docs/PLAN.md` are history.
 
 ## Git workflow
 
@@ -47,14 +47,16 @@ there). No release without Jan's go-ahead.
   `app_edit.rs`: the page of a song; `app_timeline.rs`: its timeline; `app_tempo.rs`: tempo detection and
   tapping along; `app_stems.rs`: its audio files; `app_lengths.rs`: how long these are; `app_export.rs`: the
   export window, for the open song or several from the list; `app_import.rs`: import from Blueprint;
+  `video/`: the conductor video: `scene.rs` (what is seen at a moment), `paint.rs` (drawing it, preview too),
+  `render.rs` (frames from the graphics card), `encode.rs` (FFmpeg as a program of its own), `make.rs` (the file);
   `app_files.rs`: the announcement files window; `say.rs`: announcements (German, English, French voices) and
   the spoken count-in numbers; `song_time.rs`: a song's timeline, worked out once; `settings.rs`: list order,
   recent songs, defaults of a new song; `app_about.rs`, `log.rs`. `theme.rs` has the suite colours; `ui_kit.rs`
   and `ui_buttons.rs` are the same file in every suite app (change them everywhere), `look.rs` is Maestro's own
   part of the look; `suite_status.rs` (the state for Pulse) is the same in several apps; `open_files*.rs` are
   copies from Pulse.
-- A `.maestro` file is still `mae_core::Show`, but with **exactly one song**. The fields of the conductor
-  screen stay in the model so that old files load and nothing in them is lost; they have no UI. Old shows with
+- A `.maestro` file is still `mae_core::Show`, but with **exactly one song**. Texts for the
+  conductor screen stay in the model so that old files load and nothing in them is lost; they have no UI. Old shows with
   several songs are split into new files beside them; the old file is never changed.
 - One program: launcher and installers handle one program per app.
 - `scripts/setup.sh` and `scripts/ui.sh` are identical copies of the files in the other suite

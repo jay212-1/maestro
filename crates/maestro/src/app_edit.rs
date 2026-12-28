@@ -668,6 +668,41 @@ fn tempo_table(ui: &mut Ui, song: &mut Song, taps: &mut Taps) {
     }
 }
 
+/// The cue's streamer in the conductor video: on or off, how long, its colour.
+fn streamer(ui: &mut Ui, c: &mut Cue, i: usize) {
+    let label = match c.streamer {
+        true => RichText::new(format!("{} beats", c.streamer_beats))
+            .color(crate::video::color(&c.streamer_color)),
+        false => RichText::new("none").color(theme::MUTED),
+    };
+    ui.push_id(("streamer", i), |ui| {
+        ui.menu_button(label, |ui| {
+            ui.checkbox(&mut c.streamer, "Streamer into this cue");
+            ui.add_enabled_ui(c.streamer, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Starts");
+                    ui.add(
+                        DragValue::new(&mut c.streamer_beats)
+                            .range(1..=64)
+                            .speed(0.05)
+                            .suffix(" beats before"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    for n in std::iter::once("").chain(COLORS) {
+                        let word = if n.is_empty() { "white" } else { n };
+                        let t = RichText::new(word).color(crate::video::color(n));
+                        ui.selectable_value(&mut c.streamer_color, n.to_string(), t);
+                    }
+                });
+            });
+        })
+        .response
+        .on_hover_text("A line that runs across the conductor video until the cue");
+    });
+}
+
 fn cue_table(
     ui: &mut Ui,
     song: &mut Song,
@@ -686,7 +721,16 @@ fn cue_table(
     }
     Grid::new("cues").spacing([10.0, 6.0]).show(ui, |ui| {
         if !song.cues.is_empty() {
-            for h in ["Bar", "Beat", "No.", "Cue", "Colour", "Announcement", ""] {
+            for h in [
+                "Bar",
+                "Beat",
+                "No.",
+                "Cue",
+                "Colour",
+                "Streamer",
+                "Announcement",
+                "",
+            ] {
                 ui.label(RichText::new(h).small().color(theme::MUTED));
             }
             ui.end_row();
@@ -717,6 +761,7 @@ fn cue_table(
                         ui.selectable_value(&mut c.color, n.to_string(), t);
                     }
                 });
+            streamer(ui, c, i);
             ui.horizontal(|ui| {
                 if busy.contains(&c.text) {
                     ui.spinner();

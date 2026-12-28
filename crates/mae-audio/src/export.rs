@@ -295,7 +295,7 @@ pub struct Names(HashSet<String>);
 impl Names {
     /// A name no other file has (systems differ on whether "Click" and
     /// "click" are the same: here they are).
-    fn unique(&mut self, folder: &Path, name: &str, ext: &str) -> PathBuf {
+    pub fn unique(&mut self, folder: &Path, name: &str, ext: &str) -> PathBuf {
         // One folder can be written in several ways.
         let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
         let mut n = 1;

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.0
+
+- **The conductor screen as a video.** Export has a second page, "Conductor video": an MP4 (H.264) as long as the
+  song's audio file and starting with it, so both can be started together. It shows bar and beat, a light for each
+  beat, the cue, the next cue and how far away it is, the title, and streamers that run into the cues. Each part can be
+  switched off, moved and made larger, with a preview that follows the song while listening.
+- Pictures from 1280 × 720 to 3840 × 2160 and 1024 × 768, 24 to 60 per second; without sound, or with the song, click and
+  cues, or all of it.
+- Audio files, the video or both can be made, for one song or several from the list. New songs take the settings of the
+  song closed last.
+- The streamer of a cue is set in the list of cues again: on or off, how many beats, its colour.
+- The packages bring FFmpeg along, which writes the video (license in `FFMPEG.txt`), and are larger for it.
+- Closing Maestro during an export stops it properly: no half-made files stay behind.
+
 ## 2.0.0
 
 Maestro is rebuilt around the single song.

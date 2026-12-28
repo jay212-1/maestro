@@ -12,6 +12,8 @@ mae-core.workspace = true
 mae-audio.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit"] }
 egui = "0.37"
+# Waits for the graphics card when a video is drawn (eframe uses it too).
+pollster = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
 dirs = "6"

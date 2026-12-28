@@ -1,6 +1,6 @@
 //! What a `.maestro` file holds: a project with one song. Files from before
 //! 2.0 are shows with a setlist of songs; `library::split` makes one file of
-//! each. What only those used (the conductor screen, streamers, texts) stays
+//! each. What only those used (texts for the conductor screen) stays
 //! in the model, so that nothing is lost when a file is written again.
 
 use serde::{Deserialize, Serialize};
@@ -404,6 +404,10 @@ pub struct Screen {
     pub cue_text: Item,
     /// Song title and the number of the cue reached last.
     pub song_line: Item,
+    /// The cue that comes next, and how long until then.
+    pub next_cue: Item,
+    /// A light for each beat of the bar, along the upper edge.
+    pub beat_lights: bool,
     /// Width of streamers, percent of the screen's width.
     pub streamer_width: f32,
 }
@@ -429,6 +433,12 @@ impl Default for Screen {
                 place: Place::Bottom,
                 size: 8.0,
             },
+            next_cue: Item {
+                on: true,
+                place: Place::TopRight,
+                size: 8.0,
+            },
+            beat_lights: true,
             streamer_width: 2.5,
         }
     }
