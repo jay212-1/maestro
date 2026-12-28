@@ -1,5 +1,6 @@
-//! The announcement files next to the show: which cue uses which, speaking
-//! them again, deleting, and the spoken numbers of the count-in.
+//! The announcement files next to the song: which cue uses which, speaking
+//! them again, deleting, and the spoken numbers of the count-in. Songs in
+//! one folder share these files, so the other songs are looked at too.
 
 use crate::app::App;
 use crate::look;
@@ -9,18 +10,37 @@ use crate::ui_buttons::{button, icon_only, Icon};
 use crate::ui_kit::{meta, sp};
 use egui::{Grid, RichText, ScrollArea};
 use mae_core::show::Show;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 /// The count-in numbers' job.
 const COUNT: &str = say::COUNT_IN_DIR;
 
-/// A file job that is done: show, job, result.
+/// A file job that is done: song file, job, result.
 pub(crate) type Made = (PathBuf, String, Result<(), String>);
+
+/// What is in the folder, looked up beside the window.
+#[derive(Default)]
+struct Folder {
+    list: Vec<say::File>,
+    others: Others,
+}
+
+/// The announcements that other songs in the folder use.
+#[derive(Default)]
+struct Others {
+    /// File to the songs that use it.
+    used: BTreeMap<String, Vec<String>>,
+    /// Files that could not be read: nobody knows what they use.
+    unread: Vec<String>,
+}
 
 #[derive(Default)]
 pub(crate) struct FilesWindow {
-    list: Vec<say::File>,
+    /// None: not looked up yet.
+    folder: Option<Folder>,
+    looking: Option<mpsc::Receiver<Folder>>,
     /// Asking before deleting: a file, or all unused ones (`None`).
     confirm: Option<Option<String>>,
 }
@@ -29,7 +49,7 @@ pub(crate) struct Jobs {
     pub(crate) busy: Vec<String>,
     made: (mpsc::Sender<Made>, mpsc::Receiver<Made>),
     /// Speaking the count-in failed for numbers up to this; not tried again by itself.
-    count_failed: u32,
+    pub(crate) count_failed: u32,
 }
 
 impl Default for Jobs {
@@ -59,6 +79,39 @@ fn users(show: &Show, file: &str) -> Vec<String> {
         v.push("count-in".into());
     }
     v
+}
+
+/// What the other `.maestro` files next to `own` use. Old shows that were
+/// split into songs count too.
+fn others(dir: &Path, own: &Path) -> Others {
+    let mut out = Others::default();
+    let near = mae_core::library::files_in(dir)
+        .into_iter()
+        // Songs in deeper folders have announcements of their own.
+        .filter(|p| p.parent() == Some(dir) && p.file_name() != own.file_name());
+    for p in near {
+        let name = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let Ok(show) = mae_core::file::load(&p) else {
+            out.unread.push(name);
+            continue;
+        };
+        let mut files: HashSet<String> = show
+            .songs
+            .iter()
+            .flat_map(|s| &s.cues)
+            .filter(|c| !c.audio.is_empty())
+            .map(|c| c.audio.clone())
+            .collect();
+        files.extend((1..=show.spoken_count_up_to()).map(say::count_in_file));
+        for f in files {
+            out.used.entry(f).or_default().push(name.clone());
+        }
+    }
+    out
 }
 
 /// The text a cue speaks into `file`, if one does.
@@ -102,7 +155,7 @@ pub(crate) fn open(path: &Path) {
 }
 
 impl App {
-    fn show_dir(&self) -> Option<PathBuf> {
+    fn song_dir(&self) -> Option<PathBuf> {
         self.doc
             .as_ref()
             .and_then(|d| d.path.parent())
@@ -117,11 +170,27 @@ impl App {
         self.refresh_files();
     }
 
+    /// Look the folder up again, if the window is open.
     pub(crate) fn refresh_files(&mut self) {
-        let dir = self.show_dir();
-        if let (Some(w), Some(dir)) = (&mut self.files, dir) {
-            w.list = say::list(&dir);
-        }
+        let Some(own) = self.doc.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
+        let (Some(w), Some(dir)) = (&mut self.files, own.parent().map(Path::to_path_buf)) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        let started = std::thread::Builder::new()
+            .name("announcements".into())
+            .spawn(move || {
+                let _ = tx.send(Folder {
+                    list: say::list(&dir),
+                    others: others(&dir, &own),
+                });
+                ctx.request_repaint();
+            });
+        // An earlier look is out of date: its answer is dropped.
+        w.looking = started.is_ok().then_some(rx);
     }
 
     /// Run `work` beside the window; its result comes back to `take_made`.
@@ -146,9 +215,12 @@ impl App {
     /// File jobs that are done.
     pub(crate) fn take_made(&mut self) {
         let mut any = false;
+        let mut count_again = false;
         while let Ok((path, name, result)) = self.jobs.made.1.try_recv() {
             self.jobs.busy.retain(|b| *b != name);
             let here = self.doc.as_ref().is_some_and(|d| d.path == path);
+            // Another song's count-in was in the way of this one's.
+            count_again |= name == COUNT && !here;
             match result {
                 Err(e) if here && name == COUNT => {
                     self.jobs.count_failed =
@@ -159,16 +231,19 @@ impl App {
                 Ok(()) => any |= here,
             }
         }
+        if count_again {
+            self.complete_count();
+        }
         if any {
             self.refresh_files();
-            // The engine reads the new files and forgets its warnings about them.
-            self.reload_engine();
+            // The listener reads the new files and forgets its warnings about them.
+            self.reload_listener();
         }
     }
 
-    /// Speak the count-in numbers the songs need and that are missing.
+    /// Speak the count-in numbers the song needs and that are missing.
     pub(crate) fn complete_count(&mut self) {
-        let (Some(doc), Some(dir)) = (&self.doc, self.show_dir()) else {
+        let (Some(doc), Some(dir)) = (&self.doc, self.song_dir()) else {
             return;
         };
         let up_to = doc.show.spoken_count_up_to();
@@ -182,7 +257,7 @@ impl App {
     }
 
     fn speak_count_again(&mut self, up_to: u32) {
-        let Some(dir) = self.show_dir() else { return };
+        let Some(dir) = self.song_dir() else { return };
         self.jobs.count_failed = 0;
         let voice = self.settings.voice;
         self.job(COUNT.into(), move || {
@@ -191,7 +266,7 @@ impl App {
     }
 
     fn speak_file_again(&mut self, file: String, text: String) {
-        let Some(dir) = self.show_dir() else { return };
+        let Some(dir) = self.song_dir() else { return };
         let voice = self.settings.voice;
         let f = file.clone();
         self.job(file, move || say::speak_again(&dir, &f, &text, voice));
@@ -199,7 +274,7 @@ impl App {
 
     /// Delete files; cues that used them are left without an announcement.
     fn delete_files(&mut self, files: &[String]) {
-        let (Some(dir), Some(doc)) = (self.show_dir(), self.doc.as_mut()) else {
+        let (Some(dir), Some(doc)) = (self.song_dir(), self.doc.as_mut()) else {
             return;
         };
         let before = doc.show.clone();
@@ -227,19 +302,39 @@ impl App {
     }
 
     pub(crate) fn files_window(&mut self, ctx: &egui::Context) {
-        let Some(dir) = self.show_dir() else { return };
+        let Some(dir) = self.song_dir() else { return };
         let (Some(w), Some(doc)) = (&mut self.files, &self.doc) else {
             return;
         };
+        match w.looking.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Ok(found)) => {
+                w.folder = Some(found);
+                w.looking = None;
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => w.looking = None,
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+        }
         let show = &doc.show;
         let busy = &self.jobs.busy;
+        let empty = Folder::default();
+        let folder = w.folder.as_ref().unwrap_or(&empty);
+        // Nothing is deleted on old knowledge.
+        let sure = w.folder.is_some() && w.looking.is_none();
+        let confirm = w.confirm.as_ref().filter(|_| sure);
+        let others = &folder.others;
+        // Who uses a file: this song's cues, then the other songs.
+        let all_users = |file: &str| {
+            let mut v = users(show, file);
+            v.extend(others.used.get(file).into_iter().flatten().cloned());
+            v
+        };
         let mut voice = self.settings.voice;
         let mut todo: Option<Todo> = None;
         let up_to = show.spoken_count_up_to();
-        let unused: Vec<String> = w
+        let unused: Vec<String> = folder
             .list
             .iter()
-            .filter(|f| users(show, &f.name).is_empty())
+            .filter(|f| all_users(&f.name).is_empty())
             .map(|f| f.name.clone())
             .collect();
         let open_window = look::dialog(ctx, Icon::Sound, "Announcement files", 700.0, |ui| {
@@ -264,7 +359,10 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let complete = say::count_is_complete(&dir, up_to);
                 let (text, color) = match up_to {
-                    0 => ("No song has a spoken count-in.".to_string(), theme::MUTED),
+                    0 => (
+                        "This song has no spoken count-in.".to_string(),
+                        theme::MUTED,
+                    ),
                     n if complete => (format!("The numbers 1 to {n} are ready."), theme::OK),
                     n => (
                         format!("Some of the numbers 1 to {n} are missing."),
@@ -284,11 +382,13 @@ impl App {
                 }
             });
             look::section(ui, "Files");
-            if w.list.is_empty() {
+            if w.folder.is_none() {
+                ui.label(meta("Looking for the files…"));
+            } else if folder.list.is_empty() {
                 look::empty(
                     ui,
                     Icon::Sound,
-                    "No announcement files yet. Speak a cue in a song, or give it a WAV file.",
+                    "No announcement files yet. Speak a cue of the song, or give it a WAV file.",
                 );
             }
             ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -296,18 +396,18 @@ impl App {
                     .striped(true)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        if !w.list.is_empty() {
+                        if !folder.list.is_empty() {
                             for h in ["File", "Length", "Size", "Used by", ""] {
                                 ui.label(meta(h));
                             }
                             ui.end_row();
                         }
-                        for f in &w.list {
+                        for f in &folder.list {
                             let short = f.name.strip_prefix(say::FOLDER).unwrap_or(&f.name);
                             ui.label(short.trim_start_matches('/'));
                             ui.label(f.seconds.map_or("?".into(), |s| format!("{s:.1} s")));
                             ui.label(size(f.bytes));
-                            let who = users(show, &f.name);
+                            let who = all_users(&f.name);
                             let who_text = match who.len() {
                                 0 => RichText::new("unused").color(theme::WARN),
                                 1 => RichText::new(&who[0]),
@@ -315,10 +415,10 @@ impl App {
                             };
                             ui.label(who_text).on_hover_text(who.join("\n"));
                             ui.horizontal(|ui| {
-                                if w.confirm.as_ref() == Some(&Some(f.name.clone())) {
+                                if confirm == Some(&Some(f.name.clone())) {
                                     let warn = match who.len() {
                                         0 => "Delete?".to_string(),
-                                        n => format!("Delete? {n} cue(s) lose it."),
+                                        n => format!("Delete? Used {n} time(s)."),
                                     };
                                     ui.label(RichText::new(warn).color(theme::WARN));
                                     let b = button(Icon::Trash, "Delete").danger().small();
@@ -346,7 +446,8 @@ impl App {
                                         todo = Some(Todo::Again(f.name.clone(), text));
                                     }
                                 }
-                                if ui.add(look::remove(Icon::Trash, "Delete")).clicked() {
+                                let b = look::remove(Icon::Trash, "Delete");
+                                if ui.add_enabled(sure, b).clicked() {
                                     todo = Some(Todo::Ask(Some(f.name.clone())));
                                 }
                             });
@@ -356,7 +457,7 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if w.confirm == Some(None) {
+                if confirm == Some(&None) && others.unread.is_empty() {
                     ui.label(
                         RichText::new(format!("Delete {} unused file(s)?", unused.len()))
                             .color(theme::WARN),
@@ -367,14 +468,21 @@ impl App {
                     if ui.add(button(Icon::Close, "Keep")).clicked() {
                         todo = Some(Todo::Keep);
                     }
-                } else if ui
-                    .add_enabled(
-                        !unused.is_empty(),
-                        button(Icon::Trash, "Delete unused files"),
-                    )
-                    .clicked()
-                {
-                    todo = Some(Todo::Ask(None));
+                } else {
+                    let ok = sure && !unused.is_empty() && others.unread.is_empty();
+                    let r = ui
+                        .add_enabled(ok, button(Icon::Trash, "Delete unused files"))
+                        .on_hover_text("Files that no song in this folder uses");
+                    if r.clicked() {
+                        todo = Some(Todo::Ask(None));
+                    }
+                    if !others.unread.is_empty() {
+                        let text = format!(
+                            "Cannot tell what is unused: {} cannot be read",
+                            others.unread.join(", ")
+                        );
+                        look::state(ui, theme::WARN, &text);
+                    }
                 }
             });
         });

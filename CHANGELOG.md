@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.0.0
+
+Maestro is rebuilt around the single song.
+
+- **One project per song.** The start window is the list of your songs, with title, tempo, length, number of audio
+  files and when it was changed. A click on a column sorts, a second one reverses, and "Own order" lets you drag
+  the rows. There is a search field; several songs can be ticked and exported together.
+- **New song:** a small form with the title and either the tempo or a recording to find it in. Or drop a recording on
+  the list: that makes a song named after the file and detects its tempo. Several at once make a song each.
+- **Old shows** still open. One with several songs is split, after a question, into a file per song in the same
+  folder. The old file is never changed, and no file is overwritten.
+- **New tempo detection** for music that is not played to a click: tempo and beats are searched together over the whole
+  song, so the click goes along with a band that breathes, slows down or pushes. Quiet parts count as much as
+  loud ones. Maestro says in plain words what it found and how sure it is, and suggests whether the click follows a
+  steady grid or every beat.
+- **Tap along:** where the music is unclear, tap the beat while listening, then detect again: your taps lead the way.
+  "Half tempo" and "Double tempo" put right a tempo found at the wrong level.
+- **Export** is for the open song, or for several in one go from the list, each with its own settings. WAV and MP3,
+  freely assigned channels and separate files are as before. Files are named "Title.wav", with a number in front only
+  if the song has one of its own (the field "Number"). The whole setlist in one file is gone; such settings in an old file are ignored.
+- **Listening** runs in the program itself; there is no second process any more. An audio device that goes away is
+  opened again when it is back.
+- Blueprint import makes a song file for each song of the setlist; titles already in the songs folder are left out.
+- A new song takes the click sound and the export settings of the song closed last.
+
+Gone:
+
+- The conductor screens (monitor and NDI), the Show mode and the setup of a new show.
+- Following timecode (MIDI timecode and LTC). A song's timecode start stays as a note:
+  it is listed in "Export summary.txt" beside the exported files, not written into them.
+
+What old files hold about the screens stays in them, but has no buttons any more.
+
 ## 1.4.1
 
 - **Linux:** runs on Ubuntu 22.04 and newer (and other distributions from glibc 2.31 on), not only on the newest

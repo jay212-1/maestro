@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Maestro
-Comment=Click, cues and conductor screen for live shows
+Comment=Click tracks with cues and announcements
 Exec=maestro %f
 Icon=maestro
 Terminal=false

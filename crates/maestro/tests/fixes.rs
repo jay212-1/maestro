@@ -5,8 +5,10 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use mae_core::ipc::ToEngine;
+use mae_core::library;
 use mae_core::show::{Cue, Show, Song, Stem};
-use maestro::{App, Mode};
+use maestro::settings::Settings;
+use maestro::App;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -24,7 +26,12 @@ fn config() {
 
 fn harness() -> H {
     config();
-    let mut app = App::new(&egui::Context::default(), None, false);
+    let mut app = App::new(&egui::Context::default(), None);
+    // A list of its own, in a folder that is not there.
+    app.settings = Settings {
+        folder: Some(mae_core::paths::config_dir().unwrap().join("Nothing")),
+        ..Settings::default()
+    };
     app.dialogs = false;
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 1000.0))
@@ -46,36 +53,51 @@ fn settle(h: &mut H) {
     }
 }
 
-fn song(id: u64, title: &str) -> Song {
+fn song(title: &str) -> Song {
     Song {
-        id,
         title: title.into(),
         bars: 16,
         ..Song::default()
     }
 }
 
-/// A show file with these songs, open.
-fn open(h: &mut H, dir: &Path, name: &str, songs: Vec<Song>) -> PathBuf {
-    let path = file(dir, name, songs);
+fn with_audio(title: &str, file: &str) -> Song {
+    Song {
+        stems: vec![Stem {
+            id: 1,
+            file: file.into(),
+            role: "Song".into(),
+            ..Stem::default()
+        }],
+        ..song(title)
+    }
+}
+
+/// A file with this song, open.
+fn open(h: &mut H, dir: &Path, name: &str, song: Song) -> PathBuf {
+    let path = file(dir, name, song);
     h.state_mut().open(&path);
     settle(h);
     path
 }
 
-fn file(dir: &Path, name: &str, songs: Vec<Song>) -> PathBuf {
+fn file(dir: &Path, name: &str, song: Song) -> PathBuf {
     let path = dir.join(format!("{name}.maestro"));
-    let show = Show {
-        name: name.into(),
-        songs,
-        ..Show::default()
-    };
-    mae_core::file::save(&show, &path).unwrap();
+    mae_core::file::save(&library::single(&Show::default(), &song), &path).unwrap();
     path
 }
 
 fn show(h: &H) -> &Show {
     &h.state().doc.as_ref().unwrap().show
+}
+
+fn the_song(h: &H) -> &Song {
+    &show(h).songs[0]
+}
+
+/// Longer than edits are taken together.
+fn pause() {
+    std::thread::sleep(Duration::from_millis(1100));
 }
 
 fn undo(h: &mut H) {
@@ -123,49 +145,53 @@ fn undo_goes_past_a_cue_that_moved_in_the_list() {
         text: text.into(),
         ..Cue::default()
     };
-    // Out of order, as after typing a new bar: EDIT puts them in order.
-    let mut s = song(1, "Opening");
+    // Out of order, as after typing a new bar: the page puts them in order.
+    let mut s = song("Opening");
     s.cues = vec![cue(9, "Chorus"), cue(3, "Verse")];
-    open(&mut h, dir.path(), "Tour", vec![s, song(2, "Finale")]);
-    press(&mut h, "Duplicate");
-    assert_eq!(show(&h).songs.len(), 3);
-    std::thread::sleep(Duration::from_millis(1100));
-    h.state_mut().edit = Some(1);
+    open(&mut h, dir.path(), "Opening", s);
+    assert_eq!(the_song(&h).cues[0].text, "Verse", "in order");
+    press(&mut h, "Add tempo change");
+    assert_eq!(the_song(&h).tempo.len(), 2);
+    pause();
+    // Again out of order, in an edit that can be undone.
+    press(&mut h, "Add cue");
+    h.state_mut().doc.as_mut().unwrap().show.songs[0].cues[0].bar = 30;
     settle(&mut h);
-    assert_eq!(show(&h).songs[0].cues[0].text, "Verse", "in order");
+    assert_eq!(the_song(&h).cues[0].text, "Chorus", "in order");
     for _ in 0..3 {
-        // Slower than edits are taken together.
-        std::thread::sleep(Duration::from_millis(1100));
+        pause();
         undo(&mut h);
     }
-    assert_eq!(show(&h).songs.len(), 2, "the copy is gone again");
+    let s = the_song(&h);
+    assert_eq!((s.tempo.len(), s.cues.len()), (1, 2), "all is undone");
 }
 
 #[test]
 fn undo_and_redo() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
-    open(&mut h, dir.path(), "Tour", vec![song(1, "A"), song(2, "B")]);
-    press(&mut h, "Delete");
-    std::thread::sleep(Duration::from_millis(1100));
-    press(&mut h, "Delete");
-    assert!(show(&h).songs.is_empty());
+    open(&mut h, dir.path(), "A", song("A"));
+    press(&mut h, "Add cue");
+    pause();
+    press(&mut h, "Add cue");
+    let cues = |h: &H| the_song(h).cues.len();
+    assert_eq!(cues(&h), 2);
     undo(&mut h);
-    assert_eq!(show(&h).songs.len(), 1);
+    assert_eq!(cues(&h), 1);
     // Shift brings back what was undone; it must not undo once more.
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
     settle(&mut h);
-    assert!(show(&h).songs.is_empty(), "{}", show(&h).songs.len());
+    assert_eq!(cues(&h), 2);
     undo(&mut h);
     undo(&mut h);
-    assert_eq!(show(&h).songs.len(), 2);
+    assert_eq!(cues(&h), 0);
 }
 
 #[test]
-fn a_damaged_file_does_not_close_the_open_show() {
+fn a_damaged_file_does_not_close_the_open_song() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
-    let path = open(&mut h, dir.path(), "Tour", vec![song(1, "A")]);
+    let path = open(&mut h, dir.path(), "A", song("A"));
     let bad = dir.path().join("Bad.maestro");
     std::fs::write(&bad, "{ \"schema_version\": 2, \"songs\": [").unwrap();
     h.state_mut().open(&bad);
@@ -175,35 +201,15 @@ fn a_damaged_file_does_not_close_the_open_show() {
 }
 
 #[test]
-fn a_copy_of_a_song_is_not_on_the_timecode() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    let mut s = song(1, "Opening");
-    s.tc_start = "01:00:00:00".parse().ok();
-    open(&mut h, dir.path(), "Tour", vec![s]);
-    press(&mut h, "Duplicate");
-    let s = &show(&h).songs;
-    assert_eq!(s.len(), 2);
-    // Two songs at one place: the screens would follow the copy.
-    assert!(s[0].tc_start.is_some() && s[1].tc_start.is_none());
-}
-
-#[test]
-fn a_tempo_found_for_one_show_stays_out_of_the_next() {
+fn a_tempo_found_for_one_song_stays_out_of_the_next() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
     beat(&dir.path().join("a.wav"), 40);
-    let mut s = song(1, "Opening");
-    s.stems = vec![Stem {
-        id: 1,
-        file: "a.wav".into(),
-        role: "Song".into(),
-        ..Stem::default()
-    }];
-    open(&mut h, dir.path(), "One", vec![s]);
+    open(&mut h, dir.path(), "One", with_audio("Opening", "a.wav"));
     press(&mut h, "Detect tempo");
     assert!(h.state().detecting());
-    let other = file(dir.path(), "Two", vec![song(1, "Something else")]);
+    // The song in there has the same id.
+    let other = file(dir.path(), "Two", song("Something else"));
     h.state_mut().open(&other);
     for _ in 0..500 {
         settle(&mut h);
@@ -212,44 +218,20 @@ fn a_tempo_found_for_one_show_stays_out_of_the_next() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(!h.state().detecting());
     settle(&mut h);
-    let s = &show(&h).songs[0];
+    let s = the_song(&h);
     assert_eq!(s.title, "Something else");
     assert!(s.beats.is_empty(), "{} beats", s.beats.len());
-}
-
-#[test]
-fn an_export_sets_the_starts_only_in_its_own_show() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    let path = file(dir.path(), "One", vec![song(1, "A"), song(2, "B")]);
-    let mut s = mae_core::file::load(&path).unwrap();
-    s.export.cut = mae_core::export::Cut::Setlist;
-    mae_core::file::save(&s, &path).unwrap();
-    h.state_mut().open(&path);
-    settle(&mut h);
-    h.state_mut().start_export();
-    assert!(h.state().exporting());
-    // Before the result is taken: another show, songs with the same ids.
-    let other = file(dir.path(), "Two", vec![song(1, "X"), song(2, "Y")]);
-    h.state_mut().open(&other);
-    for _ in 0..500 {
-        settle(&mut h);
-        if !h.state().exporting() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(!h.state().exporting());
-    assert!(show(&h).songs.iter().all(|s| s.tc_start.is_none()));
 }
 
 #[test]
 fn the_export_window_changes_nothing_by_itself() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
-    let path = file(dir.path(), "Tour", vec![song(1, "A"), song(2, "B")]);
+    let path = file(dir.path(), "Tour", song("A"));
     let mut s = mae_core::file::load(&path).unwrap();
+    // As old files may have it.
     s.export.cut = mae_core::export::Cut::Setlist;
     mae_core::file::save(&s, &path).unwrap();
     h.state_mut().open(&path);
@@ -262,13 +244,14 @@ fn the_export_window_changes_nothing_by_itself() {
 }
 
 #[test]
-fn a_new_show_starts_listening_at_its_beginning() {
+fn the_next_song_starts_listening_at_its_beginning() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
-    open(&mut h, dir.path(), "One", vec![song(1, "A")]);
-    // The marker, set by a click into the timeline.
-    h.drag_at(egui::pos2(800.0, 330.0));
-    h.drop_at(egui::pos2(800.0, 330.0));
+    open(&mut h, dir.path(), "One", song("A"));
+    // The marker, set by a click into the timeline (right above its legend).
+    let at = egui::pos2(800.0, h.get_by_label("count-in").rect().top() - 120.0);
+    h.drag_at(at);
+    h.drop_at(at);
     settle(&mut h);
     let from = |h: &mut H| {
         h.state_mut().sent.clear();
@@ -284,7 +267,7 @@ fn a_new_show_starts_listening_at_its_beginning() {
             .unwrap()
     };
     assert!(from(&mut h) > 1.0, "the marker is set");
-    open(&mut h, dir.path(), "Two", vec![song(1, "B")]);
+    open(&mut h, dir.path(), "Two", song("B"));
     assert_eq!(from(&mut h), 0.0);
 }
 
@@ -292,18 +275,11 @@ fn a_new_show_starts_listening_at_its_beginning() {
 fn audio_that_comes_back_or_changes_is_read_again() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
-    let mut s = song(1, "Opening");
-    s.stems = vec![Stem {
-        id: 1,
-        file: "a.wav".into(),
-        role: "Song".into(),
-        ..Stem::default()
-    }];
-    open(&mut h, dir.path(), "Tour", vec![s]);
+    open(&mut h, dir.path(), "Tour", with_audio("Opening", "a.wav"));
     let wait = |h: &mut H, text: &str| {
-        for _ in 0..200 {
+        for _ in 0..300 {
             settle(h);
-            if h.query_by_label_contains(text).is_some() {
+            if h.query_all_by_label_contains(text).next().is_some() {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(40));
@@ -313,35 +289,50 @@ fn audio_that_comes_back_or_changes_is_read_again() {
     assert!(wait(&mut h, "a.wav: "), "it says that the file is missing");
     // The disk is plugged in.
     beat(&dir.path().join("a.wav"), 3);
-    assert!(wait(&mut h, "0:03"), "still missing");
+    assert!(wait(&mut h, "a.wav  0:03"), "still missing");
     // A new mix with the same name.
     std::thread::sleep(Duration::from_millis(20));
     beat(&dir.path().join("a.wav"), 5);
-    assert!(wait(&mut h, "0:05"), "still the old one");
+    assert!(wait(&mut h, "a.wav  0:05"), "still the old one");
 }
 
+/// Closing the window saves the last edit; what cannot be saved keeps it open.
 #[test]
-fn quitting_says_what_stops() {
+fn quitting_loses_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
-    open(&mut h, dir.path(), "Tour", vec![song(1, "A")]);
-    h.state_mut().mode = Mode::Show;
-    h.input_mut()
-        .viewports
-        .entry(egui::ViewportId::ROOT)
-        .or_default()
-        .events
-        .push(egui::ViewportEvent::Close);
-    settle(&mut h);
-    h.get_by_label("Quit Maestro?");
-    // Maestro plays no click since 1.0.
-    assert!(h.query_by_label_contains("Click and cues stop").is_none());
-    assert!(h.query_by_label_contains("screens go black").is_some());
+    let path = open(&mut h, dir.path(), "Tour", song("A"));
+    // One frame with the request; true: the window may close.
+    let quit = |h: &mut H| {
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        h.step();
+        let out = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        !out.commands.contains(&egui::ViewportCommand::CancelClose)
+    };
+    let doc = h.state_mut().doc.as_mut().unwrap();
+    doc.show.songs[0].notes = "Capo on 2".into();
+    doc.dirty = true;
+    // A file where the folder should be.
+    std::fs::write(dir.path().join("x"), "").unwrap();
+    doc.path = dir.path().join("x/A.maestro");
+    assert!(!quit(&mut h), "it was not saved");
+    assert!(h.state().notice_text().unwrap().contains("Could not save"));
+    h.state_mut().doc.as_mut().unwrap().path = path.clone();
+    assert!(quit(&mut h));
+    assert_eq!(
+        mae_core::file::load(&path).unwrap().songs[0].notes,
+        "Capo on 2"
+    );
 }
 
-/// A song without bars played for half an hour on the timecode, however short its audio.
+/// A song without bars played for half an hour, however short its audio.
 #[test]
-fn the_engine_is_told_how_long_the_audio_is() {
+fn the_listener_is_told_how_long_the_audio_is() {
     let dir = tempfile::tempdir().unwrap();
     let write = |secs: usize| {
         // 8 kHz, 16 bit, mono, silence.
@@ -358,16 +349,13 @@ fn the_engine_is_told_how_long_the_audio_is() {
     };
     write(3);
     let mut h = harness();
-    let mut s = song(1, "Open");
-    s.bars = 0;
-    s.stems = vec![Stem {
-        id: 1,
-        file: "a.wav".into(),
-        ..Stem::default()
-    }];
-    let path = open(&mut h, dir.path(), "Gala", vec![s]);
+    let s = Song {
+        bars: 0,
+        ..with_audio("Open", "a.wav")
+    };
+    let path = open(&mut h, dir.path(), "Gala", s);
     let told = |h: &mut H, want: f64| {
-        (0..800).any(|_| {
+        (0..1200).any(|_| {
             h.step();
             std::thread::sleep(Duration::from_millis(10));
             h.state().sent.iter().rev().any(|m| match m {

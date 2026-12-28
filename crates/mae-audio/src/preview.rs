@@ -14,6 +14,7 @@ const STEP: usize = 1024;
 /// A preview that is being fed.
 pub struct Feed {
     stop: Arc<AtomicBool>,
+    over: Arc<AtomicBool>,
     /// Frames it plays, from where it started.
     pub frames: u64,
 }
@@ -21,6 +22,20 @@ pub struct Feed {
 impl Feed {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Nothing more is coming: all of it is on its way, or it broke down.
+    pub fn over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+}
+
+/// Says that the feeding thread has ended, however it ended.
+struct Ended(Arc<AtomicBool>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -63,15 +78,18 @@ pub fn start(
     let (tx, rx) = RingBuffer::new(rate as usize);
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
+    let over = Arc::new(AtomicBool::new(false));
+    let ended = Ended(over.clone());
     std::thread::Builder::new()
         .name("preview".into())
         .spawn(move || {
+            let _ended = ended;
             // Opening the stems reads what is before `from`: not on the
             // caller's time.
             b.seek(from);
             feed(b, tx, &s, click, audio);
         })?;
-    Ok((rx, Feed { stop, frames }))
+    Ok((rx, Feed { stop, over, frames }))
 }
 
 fn feed(mut b: Bounce, mut tx: Producer<f32>, stop: &AtomicBool, click: f32, audio: f32) {
@@ -153,5 +171,9 @@ mod tests {
         assert_eq!(loud, [1000, 1001, 1002, 1003]);
         assert_eq!(got[2000], 0.25);
         assert_eq!(got[2001], 0.25);
+        while !feed.over() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(feed.over());
     }
 }

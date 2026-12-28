@@ -1,4 +1,4 @@
-//! The show file (`.maestro`): JSON with a schema version, migrated step by
+//! The song file (`.maestro`): JSON with a schema version, migrated step by
 //! step on load and written atomically (a crash never leaves half a file).
 
 use crate::show::{Show, SCHEMA_VERSION};
@@ -16,13 +16,13 @@ pub enum FileError {
         path: String,
         source: std::io::Error,
     },
-    #[error("not a Maestro show: {0}")]
+    #[error("not a Maestro song file: {0}")]
     Parse(String),
-    #[error("this show was made by a newer Maestro (schema {0}); please update Maestro")]
+    #[error("this song file was made by a newer Maestro (schema {0}); please update Maestro")]
     TooNew(u64),
 }
 
-fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> FileError + '_ {
+pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> FileError + '_ {
     move |source| FileError::Io {
         path: path.display().to_string(),
         source,
@@ -50,15 +50,17 @@ pub fn parse(text: &str) -> Result<Show, FileError> {
     Ok(show)
 }
 
-/// Copies kept in "Maestro backups" next to the show.
+/// Next to the song file.
+pub(crate) const BACKUP_DIR: &str = "Maestro backups";
+/// Copies kept there.
 const BACKUPS: usize = 20;
 
-/// Keep a copy of the file as it is now (when a show is opened).
+/// Keep a copy of the file as it is now (when a song is opened).
 pub fn backup(path: &Path) -> std::io::Result<()> {
     let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
         return Ok(());
     };
-    let dir = dir.join("Maestro backups");
+    let dir = dir.join(BACKUP_DIR);
     fs::create_dir_all(&dir)?;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -69,7 +71,7 @@ pub fn backup(path: &Path) -> std::io::Result<()> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            // "Gala~x" is another show: only the time may follow.
+            // "Gala~x" is another song: only the time may follow.
             p.extension().is_some_and(|e| e == EXTENSION)
                 && p.file_stem().is_some_and(|n| {
                     n.to_string_lossy()
@@ -102,7 +104,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), FileError> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir).map_err(io_err(dir))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("show");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("song");
     let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
     let written = (|| {
         let mut f = fs::File::create(&tmp)?;

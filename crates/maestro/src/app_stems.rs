@@ -1,5 +1,5 @@
 //! The song's audio: stems with a role each, their waveforms (worked out
-//! beside the window), and where bar 1 is in them.
+//! beside the window), and which of them the tempo is found in.
 
 use crate::app::App;
 use crate::look;
@@ -7,7 +7,7 @@ use crate::theme;
 use crate::ui_buttons::{button, Icon};
 use crate::ui_kit::meta;
 use egui::{Checkbox, ComboBox, DragValue, Grid, TextEdit, Ui};
-use mae_core::show::{Id, Song, Stem, TempoMode};
+use mae_core::show::{Id, Song, Stem};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -204,10 +204,10 @@ pub(crate) fn resolve(dir: &Path, file: &str) -> PathBuf {
     }
 }
 
-/// How a show refers to a file: relative when it is in the show's folder.
+/// How a song refers to a file: relative when it is in the song's folder.
 pub(crate) fn refer(dir: &Path, file: &Path) -> String {
     match file.strip_prefix(dir) {
-        // The show's folder itself.
+        // The song's folder itself.
         Ok(rel) if rel.as_os_str().is_empty() => ".".into(),
         Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
         Err(_) => file.to_string_lossy().into_owned(),
@@ -250,36 +250,25 @@ pub(crate) struct StemWave {
 pub(crate) enum StemAct {
     Add,
     Remove(Id),
-    Detect,
-    StopDetect,
 }
 
 impl App {
-    fn show_folder(&self) -> Option<PathBuf> {
+    /// The folder of the open song.
+    fn song_folder(&self) -> Option<PathBuf> {
         self.doc
             .as_ref()
             .and_then(|d| d.path.parent())
             .map(Path::to_path_buf)
     }
 
-    /// Add audio files to the song being edited.
+    /// Add audio files to the song.
     pub fn add_stems(&mut self, files: Vec<PathBuf>) {
-        let Some(dir) = self.show_folder() else {
+        let Some(dir) = self.song_folder() else {
             return;
         };
-        let id = self.edit;
         let Some(doc) = &mut self.doc else { return };
         let before = doc.show.clone();
-        let Some(song) = doc
-            .show
-            .songs
-            .iter_mut()
-            .find(|s| Some(s.id) == id && !s.is_text())
-        else {
-            self.say(
-                "Select a song first, then add its audio".into(),
-                theme::WARN,
-            );
+        let Some(song) = doc.show.songs.first_mut() else {
             return;
         };
         let mut added = 0;
@@ -314,7 +303,7 @@ impl App {
                     return;
                 }
                 let mut d = rfd::FileDialog::new().add_filter("Audio", &AUDIO);
-                if let Some(dir) = self.show_folder() {
+                if let Some(dir) = self.song_folder() {
                     d = d.set_directory(dir);
                 }
                 if let Some(files) = d.pick_files() {
@@ -322,25 +311,21 @@ impl App {
                 }
             }
             StemAct::Remove(stem) => {
-                let id = self.edit;
-                let Some(doc) = &mut self.doc else { return };
-                let before = doc.show.clone();
-                if let Some(song) = doc.show.songs.iter_mut().find(|s| Some(s.id) == id) {
-                    song.stems.retain(|s| s.id != stem);
-                    if song.analyze == Some(stem) {
-                        song.analyze = None;
+                self.change(|show| {
+                    if let Some(song) = show.songs.first_mut() {
+                        song.stems.retain(|s| s.id != stem);
+                        if song.analyze == Some(stem) {
+                            song.analyze = None;
+                        }
                     }
-                }
-                self.edited(before);
+                });
             }
-            StemAct::Detect => self.detect_tempo(),
-            StemAct::StopDetect => self.stop_detect(),
         }
     }
 
     /// The waveforms of a song's stems that are heard.
     pub(crate) fn stem_waves(&mut self, song: &Song, audio: f64) -> Vec<StemWave> {
-        let Some(dir) = self.show_folder() else {
+        let Some(dir) = self.song_folder() else {
             return Vec::new();
         };
         let ctx = self.ctx.clone();
@@ -359,7 +344,7 @@ impl App {
 
     /// The states of a song's stems, in its order.
     pub(crate) fn stem_states(&mut self, song: &Song) -> Vec<Wave> {
-        let Some(dir) = self.show_folder() else {
+        let Some(dir) = self.song_folder() else {
             return Vec::new();
         };
         let ctx = self.ctx.clone();
@@ -371,19 +356,13 @@ impl App {
 }
 
 /// The Audio card.
-pub(crate) fn stems_card(
-    ui: &mut Ui,
-    song: &mut Song,
-    states: &[Wave],
-    detecting: Option<f32>,
-    acts: &mut Vec<StemAct>,
-) {
+pub(crate) fn stems_card(ui: &mut Ui, song: &mut Song, states: &[Wave], acts: &mut Vec<StemAct>) {
     if song.stems.is_empty() {
         look::empty(
             ui,
             Icon::Music,
             "No audio yet. Add the song's recording or its stems (or drop the files here) \
-             to line the click up with it and to export it for the playback rig.",
+             to find its tempo, line the click up with it and export it.",
         );
     } else {
         let analyze = song.analyze;
@@ -479,69 +458,12 @@ pub(crate) fn stems_card(
         }
     }
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add(button(Icon::Plus, "Add audio files").small())
-            .clicked()
-        {
-            acts.push(StemAct::Add);
-        }
-        ui.add_space(8.0);
-        match detecting {
-            Some(p) => {
-                look::progress(ui, p, 150.0);
-                if ui.add(button(Icon::Stop, "Stop").small()).clicked() {
-                    acts.push(StemAct::StopDetect);
-                }
-            }
-            None => {
-                if ui
-                    .add_enabled(
-                        !song.stems.is_empty(),
-                        button(Icon::Pulse, "Detect tempo").small(),
-                    )
-                    .on_hover_text(
-                        "Finds the beats, tempo changes, time signature and bar 1 in the \
-                         audio chosen under Tempo from. A file with the role Click gives an \
-                         exact grid. Undo takes it back.",
-                    )
-                    .clicked()
-                {
-                    acts.push(StemAct::Detect);
-                }
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Bar 1 at");
-        match song.mode {
-            TempoMode::Grid => {
-                ui.add(
-                    DragValue::new(&mut song.start_secs)
-                        .range(0.0..=3600.0)
-                        .speed(0.001)
-                        .max_decimals(3)
-                        .suffix(" s"),
-                )
-                .on_hover_text("Where bar 1 is in the audio. Or drag the timeline above.");
-            }
-            TempoMode::Free => {
-                let at = song.beats.first().copied().unwrap_or(0.0);
-                ui.label(format!("{at:.3} s"));
-            }
-        }
-        ui.add_space(16.0);
-        ui.label("Click follows");
-        ComboBox::from_id_salt("tempo mode")
-            .selected_text(song.mode.label())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut song.mode, TempoMode::Grid, "Grid (tempo map)");
-                ui.add_enabled_ui(song.beats.len() >= 2, |ui| {
-                    ui.selectable_value(&mut song.mode, TempoMode::Free, "Free (every beat)")
-                        .on_disabled_hover_text("Detect the beats first");
-                });
-            });
-    });
+    if ui
+        .add(button(Icon::Plus, "Add audio files").small())
+        .clicked()
+    {
+        acts.push(StemAct::Add);
+    }
 }
 
 fn acts_remove(ui: &mut Ui, s: &Stem, acts: &mut Vec<StemAct>) {

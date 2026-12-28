@@ -1,6 +1,6 @@
 [package]
 name = "mae-core"
-description = "Maestro's model, show file and engine protocol (no devices, no window)"
+description = "Maestro's model, its file, and the messages between window and listener (no devices, no window)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

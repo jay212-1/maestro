@@ -1,34 +1,81 @@
-//! UI tests. `MAESTRO_SHOTS=<folder>` saves pictures.
+//! UI tests. `MAESTRO_SHOTS=<folder>` saves pictures; then with `--test-threads=1`:
+//! many graphics devices at once can crash the Vulkan loader.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use mae_core::ipc::{AudioStatus, Device, Playing, ToEngine};
-use mae_core::show::{Cue, Song, Tempo};
-use maestro::{App, Mode};
-use std::path::PathBuf;
+use mae_core::ipc::{AudioStatus, Device, ToEngine};
+use mae_core::show::{Cue, Kind, Show, Song, Stem, Tempo, TempoMode};
+use mae_core::{file, library};
+use maestro::settings::{Settings, Sort};
+use maestro::App;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+
+type H = Harness<'static, App>;
+
+/// Set in the process of a test that has the settings for itself.
+const ALONE: &str = "MAESTRO_TEST_ALONE";
 
 /// All tests share one settings folder (never the real one).
 fn config() {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
+        if std::env::var_os(ALONE).is_some() {
+            return mae_core::paths::config_dir().unwrap();
+        }
         let dir = tempfile::tempdir().unwrap().keep();
         std::env::set_var("MAESTRO_CONFIG_DIR", &dir);
         dir
     });
 }
 
-fn harness() -> Harness<'static, App> {
-    harness_sized(1280.0, 800.0)
+/// For tests of what is kept after a restart: the other tests write the same
+/// settings file, so such a test runs once more in a process and a folder of
+/// its own. True there.
+fn alone(test: &str) -> bool {
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let r = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(ALONE, "1")
+        .env("MAESTRO_CONFIG_DIR", dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&r.stdout);
+    assert!(
+        r.status.success() && said.contains("1 passed"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    false
 }
 
-fn harness_sized(w: f32, h: f32) -> Harness<'static, App> {
+fn harness(songs: &Path) -> H {
+    harness_sized(songs, 1280.0, 800.0)
+}
+
+/// The start window over the song files in `songs`, as on a new computer.
+fn harness_sized(songs: &Path, w: f32, h: f32) -> H {
     config();
-    let mut app = App::new(&egui::Context::default(), None, false);
+    let mut app = App::new(&egui::Context::default(), None);
+    app.settings = Settings {
+        folder: Some(songs.to_path_buf()),
+        ..Settings::default()
+    };
+    window(app, w, h, 1.0)
+}
+
+fn window(mut app: App, w: f32, h: f32, scale: f32) -> H {
     app.dialogs = false;
-    let mut b = Harness::builder().with_size(egui::vec2(w, h));
+    let mut b = Harness::builder()
+        .with_size(egui::vec2(w, h))
+        .with_pixels_per_point(scale);
     if std::env::var_os("MAESTRO_SHOTS").is_some() {
         b = b.wgpu();
     }
@@ -44,13 +91,26 @@ fn harness_sized(w: f32, h: f32) -> Harness<'static, App> {
     h
 }
 
-fn settle(h: &mut Harness<'static, App>) {
+fn settle(h: &mut H) {
     for _ in 0..4 {
         h.step();
     }
 }
 
-fn shot(h: &mut Harness<'static, App>, name: &str) {
+/// Until something done beside the window is there.
+fn until(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
+    for _ in 0..1500 {
+        settle(h);
+        if done(h) {
+            settle(h);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("waited in vain: {what} ({:?})", h.state().notice_text());
+}
+
+fn shot(h: &mut H, name: &str) {
     if let Some(dir) = std::env::var_os("MAESTRO_SHOTS").map(PathBuf::from) {
         let _ = std::fs::create_dir_all(&dir);
         h.render()
@@ -60,256 +120,138 @@ fn shot(h: &mut Harness<'static, App>, name: &str) {
     }
 }
 
-#[test]
-fn start_page() {
-    let mut h = harness();
-    h.get_by_label("New show");
-    h.get_by_label("Open show");
-    h.get_by_label("From Blueprint");
-    shot(&mut h, "start");
-    // A show that is gone says so.
-    let gone = std::env::temp_dir().join("maestro-gone-4711/Gone.maestro");
-    h.state_mut().settings.recent.insert(0, gone);
-    settle(&mut h);
-    shot(&mut h, "start-recent");
-    h.get_by_label("Gone").click();
-    settle(&mut h);
-    assert!(h.query_by_label_contains("Not there any more").is_some());
-    assert!(h.state().doc.is_none());
-    h.state_mut().settings.recent.remove(0);
+fn click(h: &mut H, label: &str) {
+    h.get_by_label(label).click();
+    settle(h);
 }
 
-/// The form makes the show; the setup goes through audio, screen and
-/// timecode; nothing in it starts a song.
-#[test]
-fn a_new_show_is_set_up() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    h.state_mut().status.devices.push(Device {
-        name: "Test".into(),
-        channels: 8,
-    });
-    h.get_by_label("New show").click();
-    settle(&mut h);
-    h.state_mut().start.location = dir.path().to_path_buf();
-    settle(&mut h);
-    // Without a name it cannot be made.
-    assert!(h.query_by_label("Give the show a name.").is_some());
-    h.state_mut().start.name = "Summer tour".into();
-    settle(&mut h);
-    shot(&mut h, "new-show");
-    h.get_by_label("Create show").click();
-    settle(&mut h);
-    let file = dir.path().join("Summer tour.maestro");
-    assert!(file.is_file());
-    assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Audio));
-    assert_eq!(h.state().doc.as_ref().unwrap().show.name, "Summer tour");
-    shot(&mut h, "setup-audio");
-    // The setup hides EDIT: no File menu, and Space does not play anything.
-    assert!(h.query_by_label("File").is_none());
-    h.key_press(egui::Key::Space);
-    settle(&mut h);
-    assert!(!sent(&mut h)
-        .iter()
-        .any(|m| matches!(m, ToEngine::Preview { .. })));
-    // The device listened on.
-    h.get_by_label("Device").click();
-    settle(&mut h);
-    h.get_by_label("Test").click();
-    settle(&mut h);
-    let audio = sent(&mut h)
-        .iter()
-        .rev()
-        .find_map(|m| match m {
-            ToEngine::Audio { settings } => Some(settings.clone()),
-            _ => None,
+/// Scroll there, then click.
+fn press(h: &mut H, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    settle(h);
+    click(h, label);
+}
+
+fn key(h: &mut H, k: Key) {
+    h.key_press(k);
+    settle(h);
+}
+
+fn says(h: &H, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+/// The songs in the list as shown, from top to bottom.
+fn listed(h: &H) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> = h
+        .query_all_by_label_contains("Select ")
+        .filter_map(|n| {
+            let label = n.accesskit_node().label()?.to_string();
+            let title = label.strip_prefix("Select ")?;
+            (title != "all").then(|| (n.rect().top(), title.to_string()))
         })
-        .unwrap();
-    assert_eq!(audio.device.as_deref(), Some("Test"));
-    h.get_by_label("Next").click();
-    settle(&mut h);
-    assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Screen));
-    h.get_by_label("Monitor");
-    shot(&mut h, "setup-screen");
-    h.get_by_label("Next").click();
-    settle(&mut h);
-    h.get_by_label("MTC (network)").click();
-    settle(&mut h);
-    shot(&mut h, "setup-timecode");
-    assert!(sent(&mut h).iter().any(|m| matches!(m,
-        ToEngine::Sync { settings } if settings.source == mae_core::ipc::TcSource::Mtc)));
-    h.get_by_label("Next").click();
-    settle(&mut h);
-    shot(&mut h, "setup-ready");
-    assert!(h.query_by_label("Empty – add songs in EDIT").is_some());
-    assert!(h.query_by_label_contains("MTC over the network").is_some());
-    // Back and forth keeps what was chosen.
-    h.get_by_label("Back").click();
-    settle(&mut h);
-    assert_eq!(h.state().setup, Some(maestro::app_setup::Step::Timecode));
-    h.get_by_label("Next").click();
-    settle(&mut h);
-    assert!(h.query_by_label_contains("MTC over the network").is_some());
-    h.get_by_label("Go to the show").click();
-    settle(&mut h);
-    assert_eq!(h.state().setup, None);
-    h.get_by_label("File");
-    // The windows of the setup do not stay open.
-    assert!(h.state().audio.is_none());
-    assert!(h.query_by_label("Preview output").is_some());
-    assert!(h
-        .query_by_label("Screens go on by themselves for")
-        .is_none());
-    // The show is remembered.
-    assert!(h
-        .state()
-        .settings
-        .recent
-        .first()
-        .is_some_and(|p| p.ends_with("Summer tour.maestro")));
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, t)| t).collect()
 }
 
-/// A new show from Blueprint: named after the setlist, its songs in it.
-#[test]
-fn a_new_show_from_blueprint() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_sized(1024.0, 640.0);
-    let file = dir.path().join("Tour.showtime.json");
-    std::fs::write(
-        &file,
-        r#"{"format": "showtime-exchange", "version": 1, "generator": "Blueprint 1.0.1",
-            "songs": [{"title": "Midnight Train", "bpm": 98.0, "duration": 200.0}],
-            "setlists": [{"name": "Autumn 2027", "entries": [
-                {"kind": "song", "title": "Midnight Train"},
-                {"kind": "announcement", "title": "Hello Hamburg!"}]}]}"#,
-    )
-    .unwrap();
-    h.state_mut().open_new_form(Some(file));
-    h.state_mut().start.location = dir.path().to_path_buf();
-    settle(&mut h);
-    shot(&mut h, "new-show-blueprint");
-    assert_eq!(h.state().start.name, "Autumn 2027");
-    h.get_by_label("Create show").click();
-    settle(&mut h);
-    let d = h.state().doc.as_ref().unwrap();
-    assert_eq!(d.show.songs.len(), 2);
-    assert!(dir.path().join("Autumn 2027.maestro").is_file());
-    shot(&mut h, "setup-small");
-    h.get_by_label("Skip setup").click();
-    settle(&mut h);
-    assert_eq!(h.state().setup, None);
-    // Closing the show goes back to the start screen.
-    h.get_by_label("File").click();
-    settle(&mut h);
-    h.get_by_label_contains("Close show").click();
-    settle(&mut h);
-    h.get_by_label("From Blueprint");
-    shot(&mut h, "start-small");
+fn select(h: &mut H, title: &str) {
+    h.get_by_role_and_label(Role::Button, title).click();
+    settle(h);
 }
 
-#[test]
-fn edits_are_saved_and_show_mode_locks() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    h.state_mut().create(&dir.path().join("Tour 1.5"));
-    settle(&mut h);
-    let path = dir.path().join("Tour 1.5.maestro");
-    assert!(path.is_file());
-
-    h.state_mut().doc.as_mut().unwrap().dirty = false;
-    let notes = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes");
-    notes.click();
-    notes.type_text("Doors at seven");
-    settle(&mut h);
-    std::thread::sleep(Duration::from_millis(900));
-    settle(&mut h);
-    assert_eq!(mae_core::file::load(&path).unwrap().notes, "Doors at seven");
-    shot(&mut h, "edit");
-
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
-        .click();
-    settle(&mut h);
-    assert_eq!(h.state().mode, Mode::Show);
-    assert!(h
-        .query_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes")
-        .is_none());
-    assert_eq!(h.state().doc.as_ref().unwrap().show.notes, "Doors at seven");
-
-    // Leaving asks first.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
-        .click();
-    settle(&mut h);
-    assert_eq!(h.state().mode, Mode::Show);
-    shot(&mut h, "leave-show");
-    h.get_by_label("Stay in show mode").click();
-    settle(&mut h);
-    assert_eq!(h.state().mode, Mode::Show);
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
-        .click();
-    settle(&mut h);
-    h.get_by_label("Leave show mode").click();
-    settle(&mut h);
-    assert_eq!(h.state().mode, Mode::Edit);
+/// Back to the list with the button at the top.
+fn to_the_list(h: &mut H) {
+    click(h, "Songs");
+    assert!(h.state().doc.is_none());
 }
 
-#[test]
-fn a_show_that_cannot_be_saved_stays_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    h.state_mut().create(&dir.path().join("A.maestro"));
-    let doc = h.state_mut().doc.as_mut().unwrap();
-    doc.dirty = true;
-    // A file where the folder should be.
-    std::fs::write(dir.path().join("x"), "").unwrap();
-    doc.path = dir.path().join("x/A.maestro");
-    let other = dir.path().join("B.maestro");
-    mae_core::file::save(&mae_core::Show::default(), &other).unwrap();
-    h.state_mut().open(&other);
-    let doc = h.state().doc.as_ref().unwrap();
-    assert!(doc.dirty && doc.path.ends_with("x/A.maestro"));
+fn the_song(h: &H) -> &Song {
+    let songs = &h.state().doc.as_ref().unwrap().show.songs;
+    assert_eq!(songs.len(), 1);
+    &songs[0]
 }
 
-/// A show with three songs, the second one playing.
-fn concert(h: &mut Harness<'static, App>, dir: &std::path::Path) {
-    let app = h.state_mut();
-    app.create(&dir.join("Tour.maestro"));
-    let doc = app.doc.as_mut().unwrap();
-    for (i, t) in ["Opening", "Midnight Train", "Finale"].iter().enumerate() {
-        doc.show.songs.push(Song {
-            id: i as u64 + 1,
-            title: t.to_string(),
-            notes: "Capo on 2, wait for the lights".into(),
-            bars: 64,
-            tempo: vec![
-                Tempo::default(),
-                Tempo {
-                    bar: 33,
-                    bpm: 132.5,
-                    beats: 6,
-                    unit: 8,
-                    ramp: false,
-                },
-            ],
-            cues: vec![
-                Cue {
-                    bar: 9,
-                    text: "Verse".into(),
-                    color: "blue".into(),
-                    ..Cue::default()
-                },
-                Cue {
-                    bar: 17,
-                    text: "Chorus".into(),
-                    color: "orange".into(),
-                    audio: "Announcements/Chorus.wav".into(),
-                    ..Cue::default()
-                },
-            ],
-            ..Song::default()
-        });
+fn named(title: &str) -> Song {
+    Song {
+        title: title.into(),
+        ..Song::default()
     }
-    app.edit = Some(2);
-    app.status.selected = Some(2);
+}
+
+fn steady(title: &str, bpm: f64, bars: u32) -> Song {
+    Song {
+        bars,
+        tempo: vec![Tempo {
+            bpm,
+            ..Tempo::default()
+        }],
+        ..named(title)
+    }
+}
+
+/// A song file with this title, last changed `ago` seconds ago.
+fn song_file(dir: &Path, song: &Song, ago: u64) -> PathBuf {
+    let path = library::free_path(dir, &song.title);
+    file::save(&library::single(&Show::default(), song), &path).unwrap();
+    let f = std::fs::File::options().write(true).open(&path).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(ago))
+        .unwrap();
+    path
+}
+
+/// Three songs whose order is a different one for each column.
+fn three_songs(dir: &Path) {
+    song_file(dir, &steady("Ballad", 72.0, 30), 100);
+    song_file(
+        dir,
+        &Song {
+            notes: "Capo on 2, wait for the lights".into(),
+            ..steady("Anthem", 140.0, 120)
+        },
+        4_000,
+    );
+    song_file(dir, &steady("Closer", 100.0, 10), 200_000);
+}
+
+/// A song with tempo changes, cues and an announcement.
+fn midnight_train() -> Song {
+    Song {
+        notes: "Capo on 2, wait for the lights".into(),
+        bars: 64,
+        tempo: vec![
+            Tempo::default(),
+            Tempo {
+                bar: 33,
+                bpm: 132.5,
+                beats: 6,
+                unit: 8,
+                ramp: false,
+            },
+        ],
+        cues: vec![
+            Cue {
+                bar: 9,
+                text: "Verse".into(),
+                color: "blue".into(),
+                ..Cue::default()
+            },
+            Cue {
+                bar: 17,
+                text: "Chorus".into(),
+                color: "orange".into(),
+                audio: "Announcements/Chorus.wav".into(),
+                ..Cue::default()
+            },
+        ],
+        ..named("Midnight Train")
+    }
+}
+
+/// The song is open, and there is a device to hear it on.
+fn open_song(h: &mut H, dir: &Path) {
+    let app = h.state_mut();
+    assert!(app.create(&dir.join("Midnight Train.maestro"), midnight_train()));
     app.status.audio = AudioStatus {
         device: "Test".into(),
         rate: 48_000,
@@ -323,493 +265,19 @@ fn concert(h: &mut Harness<'static, App>, dir: &std::path::Path) {
     settle(h);
 }
 
-fn sent(h: &mut Harness<'static, App>) -> Vec<ToEngine> {
+fn sent(h: &mut H) -> Vec<ToEngine> {
     let mut all = std::mem::take(&mut h.state_mut().sent);
     all.retain(|m| !matches!(m, ToEngine::Load { .. }));
     all
 }
 
-#[test]
-fn songs_are_edited_and_undone() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    shot(&mut h, "song");
-    h.get_by_label("Add cue").scroll_to_me();
-    settle(&mut h);
-    shot(&mut h, "song-cues");
-    h.get_by_label("Delete").click();
-    settle(&mut h);
-    let titles = |h: &Harness<'static, App>| {
-        let d = h.state().doc.as_ref().unwrap();
-        let t: Vec<_> = d.show.songs.iter().map(|s| s.title.clone()).collect();
-        t.join(",")
-    };
-    assert_eq!(titles(&h), "Opening,Finale");
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    settle(&mut h);
-    assert_eq!(titles(&h), "Opening,Midnight Train,Finale");
-    h.state_mut().edit = Some(3);
-    settle(&mut h);
-    h.get_by_label("Up").click();
-    settle(&mut h);
-    h.get_by_label("Duplicate").click();
-    settle(&mut h);
-    assert_eq!(titles(&h), "Opening,Finale,Finale copy,Midnight Train");
-    h.get_by_label("Add song").click();
-    settle(&mut h);
-    // Below the timeline: scrolled to first.
-    for b in ["Add cue", "Add tempo change"] {
-        h.get_by_label(b).scroll_to_me();
-        settle(&mut h);
-        h.get_by_label(b).click();
-        settle(&mut h);
-    }
-    let d = h.state().doc.as_ref().unwrap();
-    let s = d.show.song(h.state().edit.unwrap()).unwrap();
-    assert_eq!((s.cues.len(), s.tempo.len()), (1, 2));
-
-    h.get_by_label("Preview output").click();
-    settle(&mut h);
-    shot(&mut h, "audio");
-    h.get_by_label("Device").click();
-    settle(&mut h);
-    h.get_by_label("Test").click();
-    settle(&mut h);
-    let said = sent(&mut h);
-    assert!(
-        matches!(&said[..], [ToEngine::Audio { settings }] if settings.device.as_deref() == Some("Test")),
-        "{said:?}"
-    );
-}
-
-#[test]
-fn keys_run_the_show() {
-    use egui::Key;
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    sent(&mut h);
-    // Typing a title with a space does not play anything.
-    h.get_by_label("Title").click();
-    settle(&mut h);
-    h.key_press(Key::Space);
-    settle(&mut h);
-    assert!(sent(&mut h).is_empty());
-    // Out of the field, Space listens to the song.
-    h.key_press(Key::Escape);
-    settle(&mut h);
-    h.key_press(Key::Space);
-    settle(&mut h);
-    assert!(matches!(&sent(&mut h)[..], [ToEngine::Preview { song: 2, from, .. }] if *from == 0.0));
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
-        .click();
-    settle(&mut h);
-    shot(&mut h, "ready");
-    // In SHOW nothing plays: the arrows pick what the screens show.
-    for k in [Key::ArrowDown, Key::ArrowUp, Key::Space, Key::Escape] {
-        h.key_press(k);
-        settle(&mut h);
-    }
-    assert_eq!(sent(&mut h), [ToEngine::Next, ToEngine::Previous]);
-    assert!(h.query_by_label("GO").is_none() && h.query_by_label("STOP").is_none());
-    h.get_by_label("TIMECODE IS OFF");
-
-    let s = &mut h.state_mut().status;
-    s.selected = Some(3);
-    s.playing = Some(Playing {
-        key: 1,
-        song: 2,
-        title: "Midnight Train".into(),
-        secs: 33.0,
-        length: 130.0,
-        bar: 16,
-        beat: 3,
-        beats_in_bar: 4,
-        bpm: 120.0,
-        cue: "Verse".into(),
-        next_cue: "Chorus".into(),
-        next_in: 1.0,
-    });
-    settle(&mut h);
-    shot(&mut h, "playing");
-}
-
-#[test]
-fn a_playing_song_keeps_its_show_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    h.state_mut().status.playing = Some(Playing {
-        key: 1,
-        song: 2,
-        title: String::new(),
-        secs: 0.0,
-        length: 1.0,
-        bar: 1,
-        beat: 1,
-        beats_in_bar: 4,
-        bpm: 120.0,
-        cue: String::new(),
-        next_cue: String::new(),
-        next_in: 0.0,
-    });
-    // `settle` keeps the status: there is no engine in tests.
-    h.state_mut().create(&dir.path().join("Other.maestro"));
-    let doc = h.state().doc.as_ref().unwrap();
-    assert!(doc.path.ends_with("Tour.maestro"));
-}
-
-#[test]
-fn timecode_start_and_settings() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_sized(1280.0, 1100.0);
-    concert(&mut h, dir.path());
-    sent(&mut h);
-    let field = h.get_by_label("Timecode start");
-    field.click();
-    field.type_text("01:02:03:04");
-    settle(&mut h);
-    let d = h.state().doc.as_ref().unwrap();
-    let s = d.show.song(2).unwrap();
-    assert_eq!(
-        s.tc_start.map(|t| t.to_string()),
-        Some("01:02:03:04".into())
-    );
-    h.get_by_label("Timecode").click();
-    settle(&mut h);
-    h.get_by_label("MTC (network)").click();
-    settle(&mut h);
-    shot(&mut h, "timecode");
-    let said = sent(&mut h);
-    assert!(
-        matches!(&said[..], [.., ToEngine::Sync { settings }] if settings.source == mae_core::ipc::TcSource::Mtc),
-        "{said:?}"
-    );
-    h.state_mut().status.sync.source = mae_core::ipc::TcSource::Mtc;
-    h.state_mut().status.tc.state = "locked".into();
-    h.state_mut().status.tc.timecode = "01:02:03:04".into();
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
-        .click();
-    settle(&mut h);
-    h.get_by_label_contains("TC 01:02:03:04");
-}
-
-/// The conductor screen at a few moments, wide and 4:3, and a text.
-#[test]
-fn conductor_screen_pictures() {
-    use mae_core::show::Screen;
-    let Some(dir) = std::env::var_os("MAESTRO_SHOTS").map(PathBuf::from) else {
-        return;
-    };
-    std::fs::create_dir_all(&dir).unwrap();
-    let song = Song {
-        title: "Midnight Train".into(),
-        bars: 32,
-        count_in: 1,
-        cues: vec![
-            Cue {
-                bar: 3,
-                text: "Verse".into(),
-                ..Cue::default()
-            },
-            Cue {
-                bar: 9,
-                number: "12".into(),
-                text: "Chorus – everybody in".into(),
-                color: "orange".into(),
-                streamer_color: "yellow".into(),
-                ..Cue::default()
-            },
-        ],
-        ..Song::default()
-    };
-    let time = mae_core::tempo::Timeline::new(&song);
-    let mut moved = Screen::default();
-    moved.bar_beat.place = mae_core::show::Place::TopRight;
-    moved.cue_text.on = false;
-    moved.song_line.place = mae_core::show::Place::Top;
-    moved.streamer_width = 6.0;
-    let scenes = [
-        (
-            "count",
-            mae_view::scene(&song, &time, Screen::default(), 0.6),
-        ),
-        (
-            "lead",
-            mae_view::scene(&song, &time, Screen::default(), 16.9),
-        ),
-        (
-            "punch",
-            mae_view::scene(&song, &time, Screen::default(), 18.03),
-        ),
-        ("moved", mae_view::scene(&song, &time, moved, 16.9)),
-        (
-            "text",
-            mae_view::text("Thank you, Hamburg!\nNext: Midnight Train"),
-        ),
-    ];
-    for (name, scene) in scenes {
-        for (shape, size) in [
-            ("wide", egui::vec2(960.0, 540.0)),
-            ("4-3", egui::vec2(800.0, 600.0)),
-        ] {
-            let s = scene.clone();
-            let mut h = Harness::builder()
-                .with_size(size)
-                .wgpu()
-                .build_ui(move |ui| {
-                    mae_view::paint(ui.painter(), ui.ctx().content_rect(), &s);
-                });
-            h.run();
-            h.render()
-                .unwrap()
-                .save(dir.join(format!("screen-{name}-{shape}.png")))
-                .unwrap();
-        }
-    }
-}
-
-#[test]
-fn conductor_switches_texts_and_monitor() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    // What shows during songs.
-    h.state_mut().edit = None;
-    settle(&mut h);
-    h.get_by_label("Cue").click();
-    settle(&mut h);
-    h.get_by_label("Conductor screen").scroll_to_me();
-    settle(&mut h);
-    shot(&mut h, "show-screen");
-    let screen = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().show.screen;
-    assert!(!screen(&h).cue_text.on && screen(&h).bar_beat.on && screen(&h).song_line.on);
-    // A text entry after song 2.
-    h.state_mut().edit = Some(2);
-    settle(&mut h);
-    h.get_by_label("Add text").click();
-    settle(&mut h);
-    let field = h.get_by_label("Text on the conductor screen");
-    field.click();
-    field.type_text("Thank you!");
-    settle(&mut h);
-    shot(&mut h, "text-entry");
-    let doc = h.state().doc.as_ref().unwrap();
-    let names: Vec<_> = doc
-        .show
-        .songs
-        .iter()
-        .map(|s| (s.is_text(), s.text.clone()))
-        .collect();
-    assert_eq!(names[2], (true, "Thank you!".to_string()));
-    let id = doc.show.songs[2].id;
-    // Selected in SHOW mode: on the screen.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show")
-        .click();
-    h.state_mut().status.selected = Some(id);
-    settle(&mut h);
-    shot(&mut h, "show-text");
-    assert!(h.query_by_label("Thank you!").is_some());
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
-        .click();
-    settle(&mut h);
-    h.get_by_label("Leave show mode").click();
-    settle(&mut h);
-    // The monitor.
-    h.state_mut().displays = vec![
-        maestro::app_screen::Disp {
-            name: "Built-in".into(),
-            pos: [0.0, 0.0],
-            size: [1440.0, 900.0],
-            px: [2880, 1800],
-            here: true,
-            hz: Some(60),
-        },
-        maestro::app_screen::Disp {
-            name: "Stage TV".into(),
-            pos: [1440.0, 0.0],
-            size: [1920.0, 1080.0],
-            px: [1920, 1080],
-            here: false,
-            hz: Some(60),
-        },
-    ];
-    h.get_by_label("Screen").click();
-    settle(&mut h);
-    h.get_by_label("Monitor").click();
-    settle(&mut h);
-    h.get_by_label("Stage TV (1920×1080, 60 Hz)").click();
-    settle(&mut h);
-    assert_eq!(
-        h.state().settings.screen.display.as_deref(),
-        Some("Stage TV")
-    );
-    h.state_mut().settings.screen.display = None;
-    h.state().settings.save();
-}
-
-#[test]
-fn songs_come_from_blueprint() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    let file = dir.path().join("Tour.showtime.json");
-    std::fs::write(
-        &file,
-        r#"{"format": "showtime-exchange", "version": 1, "generator": "Blueprint 1.0.1",
-            "songs": [{"title": "Midnight Train", "bpm": 98.0, "duration": 200.0},
-                      {"title": "New One", "bpm": 140.0, "duration": 120.0, "notes": "Drums start"}],
-            "setlists": [
-              {"name": "Short", "entries": [{"kind": "song", "title": "New One"}]},
-              {"name": "Tour", "entries": [
-                {"kind": "song", "title": "Midnight Train", "transition": "attacca"},
-                {"kind": "announcement", "title": "Hello Hamburg!"},
-                {"kind": "song", "title": "New One", "duration": 120.0}]}]}"#,
-    )
-    .unwrap();
-    h.state_mut().import_file(&file);
-    settle(&mut h);
-    shot(&mut h, "import-pick");
-    h.get_by_label("Tour (2 songs)").click();
-    settle(&mut h);
-    shot(&mut h, "import-missing");
-    // Opening and Finale are not in the setlist.
-    assert!(h.query_by_label("• Opening").is_some() && h.query_by_label("• Finale").is_some());
-    h.get_by_label("Keep them at the end").click();
-    settle(&mut h);
-    let titles = |h: &Harness<'static, App>| -> Vec<String> {
-        let d = h.state().doc.as_ref().unwrap();
-        d.show
-            .songs
-            .iter()
-            .map(|s| {
-                if s.is_text() {
-                    s.text.clone()
-                } else {
-                    s.title.clone()
-                }
-            })
-            .collect()
-    };
-    assert_eq!(
-        titles(&h),
-        [
-            "Midnight Train",
-            "Hello Hamburg!",
-            "New One",
-            "Opening",
-            "Finale"
-        ]
-    );
-    // Midnight Train kept its tempo map (two tempos, 120 BPM), New One is new.
-    let d = h.state().doc.as_ref().unwrap();
-    assert_eq!(d.show.songs[0].tempo.len(), 2);
-    let new = &d.show.songs[2];
-    assert_eq!(
-        (new.tempo[0].bpm, new.bars, new.notes.as_str()),
-        (140.0, 70, "Drums start")
-    );
-    // Undo brings the old setlist back.
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    settle(&mut h);
-    assert_eq!(titles(&h), ["Opening", "Midnight Train", "Finale"]);
-    // Again, removing what is not in it.
-    h.state_mut().import_file(&file);
-    settle(&mut h);
-    h.get_by_label("Tour (2 songs)").click();
-    settle(&mut h);
-    h.get_by_label("Remove them").click();
-    settle(&mut h);
-    assert_eq!(titles(&h), ["Midnight Train", "Hello Hamburg!", "New One"]);
-    // Not an exchange file.
-    std::fs::write(&file, "{}").unwrap();
-    h.state_mut().import_file(&file);
-    settle(&mut h);
-    assert!(h.state().importing.is_none());
-}
-
-#[test]
-fn ndi_is_set_up_beside_the_monitor() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    h.get_by_label("Screen").click();
-    settle(&mut h);
-    h.get_by_label("NDI").click();
-    settle(&mut h);
-    let ndi = |h: &Harness<'static, App>| {
-        h.state()
-            .sent
-            .iter()
-            .rev()
-            .find_map(|m| match m {
-                ToEngine::Ndi { settings } => Some(settings.clone()),
-                _ => None,
-            })
-            .unwrap()
-    };
-    assert!(ndi(&h).on);
-    // The NDI licence: a link to ndi.video and the trademark next to it.
-    assert!(h.query_by_label("ndi.video").is_some());
-    assert!(h
-        .query_by_label("NDI® is a registered trademark of Vizrt NDI AB.")
-        .is_some());
-    // In the window and in the status bar.
-    assert_eq!(h.query_all_by_label("NDI starting").count(), 2);
-    h.get_by_label("Size").click();
-    settle(&mut h);
-    h.get_by_label("1280×1024 (5:4)").click();
-    settle(&mut h);
-    assert_eq!((ndi(&h).width, ndi(&h).height), (1280, 1024));
-    // What the engine reports.
-    let n = &mut h.state_mut().status.ndi;
-    n.running = true;
-    n.report.size = [1280, 1024];
-    n.report.fps = 59.9;
-    n.report.receivers = Some(2);
-    settle(&mut h);
-    shot(&mut h, "ndi-running");
-    assert_eq!(
-        h.query_all_by_label("NDI: Maestro, 1280×1024, 60 fps")
-            .count(),
-        2
-    );
-    h.state_mut().status.ndi.report.error = "NDI runtime not found".into();
-    settle(&mut h);
-    assert_eq!(
-        h.query_all_by_label("NDI: NDI runtime not found").count(),
-        2
-    );
-}
-
-#[test]
-fn about_names_the_ndi_trademark() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    h.get_by_label("File").click();
-    settle(&mut h);
-    shot(&mut h, "file-menu");
-    h.get_by_label_contains("About Maestro").click();
-    settle(&mut h);
-    shot(&mut h, "about");
-    assert!(h
-        .query_by_label(&format!("Maestro {}", env!("CARGO_PKG_VERSION")))
-        .is_some());
-    assert!(h
-        .query_by_label("NDI® is a registered trademark of Vizrt NDI AB.")
-        .is_some());
-    assert!(h.query_by_label("NDI SDK licence").is_some());
-}
-
 /// A mono 16-bit WAV of `secs` seconds of silence.
-fn wav(path: &std::path::Path, secs: u32) {
+fn wav(path: &Path, secs: u32) {
     sound(path, secs, false);
 }
 
 /// A WAV of silence, or of a drum-like beat at 120 BPM.
-fn sound(path: &std::path::Path, secs: u32, beat: bool) {
+fn sound(path: &Path, secs: u32, beat: bool) {
     let (rate, n) = (8000u32, 8000 * secs);
     let mut b = Vec::new();
     b.extend(b"RIFF");
@@ -838,83 +306,628 @@ fn sound(path: &std::path::Path, secs: u32, beat: bool) {
     std::fs::write(path, b).unwrap();
 }
 
+// ------------------------------------------------------------ the start window
+
+#[test]
+fn an_empty_start_window_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    h.get_by_label("New song");
+    h.get_by_label("Open file…");
+    h.get_by_label("From Blueprint");
+    until(&mut h, "the empty list", |h| says(h, "No songs yet"));
+    shot(&mut h, "start-empty");
+}
+
+#[test]
+fn songs_are_listed_searched_and_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    three_songs(dir.path());
+    let mut h = harness(dir.path());
+    // The one changed last is on top.
+    until(&mut h, "the songs", |h| {
+        listed(h) == ["Ballad", "Anthem", "Closer"]
+    });
+    assert!(says(&h, "3 songs"));
+    select(&mut h, "Anthem");
+    shot(&mut h, "start");
+
+    // Typed into the search field, wherever the keyboard was.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    settle(&mut h);
+    let field = h.get_by_label("Search songs");
+    assert!(field.is_focused());
+    field.type_text("capo lights");
+    settle(&mut h);
+    assert_eq!(listed(&h), ["Anthem"], "found by its notes");
+    assert!(says(&h, "1 of 3 songs"));
+    shot(&mut h, "start-search");
+    h.get_by_label("Search songs").type_text(" polka");
+    settle(&mut h);
+    assert!(listed(&h).is_empty());
+    assert!(says(&h, "No song has these words."));
+    key(&mut h, Key::Escape);
+    assert_eq!(listed(&h).len(), 3);
+
+    // The arrows go through the list, Enter opens.
+    select(&mut h, "Ballad");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert_eq!(the_song(&h).title, "Closer");
+    to_the_list(&mut h);
+    assert_eq!(listed(&h).len(), 3);
+}
+
+#[test]
+fn the_list_is_sorted_by_each_column_and_keeps_its_order() {
+    if !alone("the_list_is_sorted_by_each_column_and_keeps_its_order") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    three_songs(dir.path());
+    let mut h = harness(dir.path());
+    until(&mut h, "the songs", |h| {
+        listed(h) == ["Ballad", "Anthem", "Closer"]
+    });
+    for (column, up) in [
+        ("Sort by title", ["Anthem", "Ballad", "Closer"]),
+        ("Sort by tempo", ["Ballad", "Closer", "Anthem"]),
+        ("Sort by length", ["Closer", "Ballad", "Anthem"]),
+    ] {
+        click(&mut h, column);
+        assert_eq!(listed(&h), up, "{column}");
+        click(&mut h, column);
+        let mut down = up;
+        down.reverse();
+        assert_eq!(listed(&h), down, "{column}, again");
+    }
+    // The latest first.
+    click(&mut h, "Sort by changed");
+    assert_eq!(listed(&h), ["Ballad", "Anthem", "Closer"]);
+    click(&mut h, "Sort by changed");
+    assert_eq!(listed(&h), ["Closer", "Anthem", "Ballad"]);
+
+    // The own order, with the keyboard ...
+    click(&mut h, "Own order");
+    assert_eq!(listed(&h), ["Anthem", "Ballad", "Closer"]);
+    select(&mut h, "Closer");
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    settle(&mut h);
+    assert_eq!(listed(&h), ["Anthem", "Closer", "Ballad"]);
+    // ... and with the mouse: the last one to the top.
+    let at = |h: &H, title: &str| h.get_by_role_and_label(Role::Button, title).rect();
+    let from = at(&h, "Ballad").center();
+    let to = egui::pos2(from.x, at(&h, "Anthem").top() + 4.0);
+    h.hover_at(from);
+    h.drag_at(from);
+    settle(&mut h);
+    h.hover_at(from - egui::vec2(0.0, 30.0));
+    h.hover_at(to);
+    settle(&mut h);
+    shot(&mut h, "start-drag");
+    h.drop_at(to);
+    settle(&mut h);
+    let own = ["Ballad", "Anthem", "Closer"];
+    assert_eq!(listed(&h), own);
+    // Sorted by something else in between: the own order is still there.
+    click(&mut h, "Sort by title");
+    assert_eq!(listed(&h), ["Anthem", "Ballad", "Closer"]);
+    click(&mut h, "Own order");
+    assert_eq!(listed(&h), own);
+
+    // The next start.
+    h.state_mut().on_exit();
+    drop(h);
+    let restarted = || {
+        let app = App::new(&egui::Context::default(), None);
+        window(app, 1280.0, 800.0, 1.0)
+    };
+    let mut h = restarted();
+    assert_eq!(h.state().settings.sort, Sort::Own);
+    assert_eq!(h.state().settings.songs_dir(), dir.path());
+    until(&mut h, "the songs", |h| says(h, "3 songs"));
+    assert_eq!(listed(&h), own);
+    // A column and its direction are kept too.
+    click(&mut h, "Sort by tempo");
+    click(&mut h, "Sort by tempo");
+    h.state_mut().on_exit();
+    drop(h);
+    let mut h = restarted();
+    until(&mut h, "the songs", |h| {
+        listed(h) == ["Anthem", "Closer", "Ballad"]
+    });
+}
+
+#[test]
+fn a_missing_file_is_named_and_can_be_taken_off() {
+    let dir = tempfile::tempdir().unwrap();
+    three_songs(dir.path());
+    let mut h = harness(dir.path());
+    let gone = dir.path().join("Gone.maestro");
+    h.state_mut().settings.library.push(gone.clone());
+    until(&mut h, "the songs", |h| {
+        listed(h).len() == 4 && h.query_by_label("Remove").is_some()
+    });
+    shot(&mut h, "start-missing");
+    // It cannot be ticked, nor opened.
+    click(&mut h, "Select all");
+    assert!(h.query_by_label("Export 3 songs").is_some());
+    select(&mut h, "Gone");
+    key(&mut h, Key::Enter);
+    assert!(h.state().doc.is_none());
+    let said = h.state().notice_text().unwrap();
+    assert!(said.contains("Could not open"), "{said}");
+    click(&mut h, "Remove");
+    assert_eq!(listed(&h).len(), 3);
+    assert!(!h.state().settings.library.contains(&gone));
+}
+
+#[test]
+fn a_song_off_the_list_keeps_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    three_songs(dir.path());
+    let mut h = harness(dir.path());
+    until(&mut h, "the songs", |h| listed(h).len() == 3);
+    click(&mut h, "More for Closer");
+    shot(&mut h, "start-menu");
+    click(&mut h, "Remove from list");
+    assert_eq!(listed(&h), ["Ballad", "Anthem"]);
+    assert!(dir.path().join("Closer.maestro").is_file());
+    // The next look at the folder does not bring it back.
+    h.state_mut().start.refresh = true;
+    for _ in 0..20 {
+        settle(&mut h);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(listed(&h), ["Ballad", "Anthem"]);
+    // A copy is a file of its own.
+    click(&mut h, "More for Ballad");
+    click(&mut h, "Duplicate");
+    until(&mut h, "the copy", |h| {
+        listed(h).contains(&"Ballad copy".to_string())
+    });
+    assert!(dir.path().join("Ballad copy.maestro").is_file());
+}
+
+/// Made in the form, edited, saved by itself, undone, closed, opened again.
+#[test]
+fn a_song_from_the_form_to_the_list_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    click(&mut h, "New song");
+    // Without a title it cannot be made.
+    click(&mut h, "Create song");
+    assert!(h.state().start.form.is_some() && h.state().doc.is_none());
+    click(&mut h, "Cancel");
+    assert!(h.state().start.form.is_none());
+    // Opened again: the title has the keyboard at once.
+    click(&mut h, "New song");
+    let title = h.get_by_label("Title");
+    assert!(title.is_focused());
+    title.type_text("Opening");
+    settle(&mut h);
+    h.state_mut().start.form.as_mut().unwrap().bpm = 96.0;
+    settle(&mut h);
+    shot(&mut h, "new-song");
+    key(&mut h, Key::Enter);
+    let path = dir.path().join("Opening.maestro");
+    assert!(path.is_file());
+    assert!(h.state().start.form.is_none());
+    assert_eq!(h.state().doc.as_ref().unwrap().path, path);
+    assert_eq!(the_song(&h).title, "Opening");
+    assert_eq!(the_song(&h).tempo[0].bpm, 96.0);
+
+    // An edit is saved without being asked for.
+    let notes = |h: &mut H, text: &str| {
+        let n = h.get_by_role_and_label(Role::MultilineTextInput, "Notes");
+        n.click();
+        n.type_text(text);
+        settle(h);
+    };
+    let on_disk = |path: &Path| file::load(path).unwrap().songs[0].notes.clone();
+    notes(&mut h, "Doors at seven");
+    assert!(h.query_by_label("Not saved yet").is_some());
+    std::thread::sleep(Duration::from_millis(900));
+    settle(&mut h);
+    assert_eq!(on_disk(&path), "Doors at seven");
+    assert!(h.query_by_label("Saved").is_some());
+
+    // Undo, outside the field; later than edits are taken together.
+    std::thread::sleep(Duration::from_millis(300));
+    press(&mut h, "Add cue");
+    assert_eq!(the_song(&h).cues.len(), 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    settle(&mut h);
+    assert!(the_song(&h).cues.is_empty());
+    assert_eq!(the_song(&h).notes, "Doors at seven");
+
+    // A new title: the file keeps its name. Going back saves at once.
+    h.get_by_label("Title").scroll_to_me();
+    settle(&mut h);
+    let title = h.get_by_label("Title");
+    title.click();
+    title.type_text(" live");
+    settle(&mut h);
+    assert_eq!(the_song(&h).title, "Opening live");
+    to_the_list(&mut h);
+    let show = file::load(&path).unwrap();
+    assert_eq!(show.name, "Opening live");
+    assert_eq!(show.songs[0].title, "Opening live");
+    until(&mut h, "the new title", |h| listed(h) == ["Opening live"]);
+
+    select(&mut h, "Opening live");
+    key(&mut h, Key::Enter);
+    assert_eq!(the_song(&h).title, "Opening live");
+    assert_eq!(the_song(&h).notes, "Doors at seven");
+    // The next new song sounds like the last one.
+    h.state_mut().doc.as_mut().unwrap().show.click.accent_db = -3.0;
+    settle(&mut h);
+    to_the_list(&mut h);
+    assert!(h
+        .state_mut()
+        .create(&dir.path().join("Song 1.5"), named("Next")));
+    let doc = h.state().doc.as_ref().unwrap();
+    assert!(doc.path.ends_with("Song 1.5.maestro"));
+    assert_eq!(doc.show.click.accent_db, -3.0);
+}
+
+/// One recording: a song with its tempo, open. Several: songs in the list.
+#[test]
+fn recordings_become_songs() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = tempfile::tempdir().unwrap();
+    let groove = audio.path().join("Groove.wav");
+    sound(&groove, 20, true);
+    let mut h = harness(dir.path());
+    h.state_mut().songs_from_audio(vec![groove.clone()]);
+    settle(&mut h);
+    assert!(h.state().detecting());
+    until(&mut h, "the tempo", |h| !h.state().detecting());
+    let s = the_song(&h);
+    assert_eq!(s.title, "Groove");
+    assert_eq!(s.stems[0].file, groove.to_string_lossy());
+    assert!((s.tempo[0].bpm - 120.0).abs() < 0.2, "{:?}", s.tempo);
+    assert!(dir.path().join("Groove.maestro").is_file());
+    to_the_list(&mut h);
+
+    let more = ["Intro.wav", "Outro.wav"].map(|n| audio.path().join(n));
+    more.iter().for_each(|p| wav(p, 1));
+    h.state_mut().songs_from_audio(more.to_vec());
+    until(&mut h, "the songs", |h| listed(h).len() == 3);
+    assert!(h.state().doc.is_none());
+    for f in ["Intro", "Outro"] {
+        let show = file::load(&dir.path().join(format!("{f}.maestro"))).unwrap();
+        assert_eq!(show.songs[0].title, f);
+        assert_eq!(show.songs[0].stems.len(), 1);
+    }
+}
+
+#[test]
+fn songs_come_from_blueprint() {
+    let dir = tempfile::tempdir().unwrap();
+    // This one is there already, with more in it than Blueprint knows.
+    let there = song_file(dir.path(), &midnight_train(), 100);
+    let before = std::fs::read(&there).unwrap();
+    let mut h = harness(dir.path());
+    let x = dir.path().join("Tour.showtime.json");
+    std::fs::write(
+        &x,
+        r#"{"format": "showtime-exchange", "version": 1, "generator": "Blueprint 1.0.1",
+            "songs": [{"title": "Midnight Train", "bpm": 98.0, "duration": 200.0},
+                      {"title": "New One", "bpm": 140.0, "duration": 120.0, "notes": "Drums start"}],
+            "setlists": [
+              {"name": "Short", "entries": [{"kind": "song", "title": "New One"}]},
+              {"name": "Tour", "entries": [
+                {"kind": "song", "title": "Midnight Train", "transition": "attacca"},
+                {"kind": "announcement", "title": "Hello Hamburg!"},
+                {"kind": "song", "title": "New One", "duration": 120.0}]}]}"#,
+    )
+    .unwrap();
+    h.state_mut().import_file(&x);
+    settle(&mut h);
+    shot(&mut h, "import-pick");
+    click(&mut h, "Tour (2 songs)");
+    until(&mut h, "the new song", |h| {
+        listed(h).contains(&"New One".to_string())
+    });
+    assert_eq!(listed(&h).len(), 2);
+    let said = h.state().notice_text().unwrap();
+    assert!(said.contains("1 song added to the list"), "{said}");
+    assert!(said.contains("1 song in the folder already"), "{said}");
+    assert_eq!(std::fs::read(&there).unwrap(), before);
+    let new = file::load(&dir.path().join("New One.maestro")).unwrap();
+    let s = &new.songs[0];
+    assert_eq!(
+        (s.tempo[0].bpm, s.bars, s.notes.as_str()),
+        (140.0, 70, "Drums start")
+    );
+    // Not an exchange file.
+    std::fs::write(&x, "{}").unwrap();
+    h.state_mut().import_file(&x);
+    settle(&mut h);
+    assert!(h.state().importing.is_none());
+    assert!(h.state().notice_text().is_some());
+}
+
+/// A file of an older version with its setlist: one new file per song next
+/// to it, and not a byte of it changes.
+#[test]
+fn an_old_show_is_split_into_songs() {
+    let songs = tempfile::tempdir().unwrap();
+    let old = tempfile::tempdir().unwrap();
+    wav(&old.path().join("Audio/Opening.wav"), 1);
+    let show = Show {
+        name: "Gala".into(),
+        songs: vec![
+            Song {
+                id: 1,
+                stems: vec![Stem {
+                    id: 1,
+                    file: "Audio/Opening.wav".into(),
+                    role: "Song".into(),
+                    ..Stem::default()
+                }],
+                ..named("Opening")
+            },
+            Song {
+                id: 2,
+                kind: Kind::Text,
+                text: "Thank you!".into(),
+                ..Song::default()
+            },
+            Song {
+                id: 3,
+                ..midnight_train()
+            },
+            Song {
+                id: 4,
+                ..steady("Finale", 90.0, 16)
+            },
+        ],
+        ..Show::default()
+    };
+    let path = old.path().join("Gala.maestro");
+    file::save(&show, &path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+
+    let mut h = harness(songs.path());
+    h.state_mut().open(&path);
+    settle(&mut h);
+    shot(&mut h, "split");
+    assert!(says(&h, "This file holds 3 songs."));
+    // Not now: nothing happens.
+    click(&mut h, "Cancel");
+    assert!(h.state().split.is_none() && h.state().doc.is_none());
+    assert_eq!(library::files_in(old.path()), std::slice::from_ref(&path));
+
+    h.state_mut().open(&path);
+    settle(&mut h);
+    click(&mut h, "Split");
+    assert!(h.state().doc.is_none(), "the list stays");
+    let said = h.state().notice_text().unwrap();
+    assert!(said.contains("3 songs made from Gala.maestro"), "{said}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the old file");
+    click(&mut h, "Own order");
+    until(&mut h, "the songs", |h| {
+        listed(h) == ["Opening", "Midnight Train", "Finale"]
+    });
+    shot(&mut h, "split-done");
+    let made = |t: &str| file::load(&old.path().join(format!("{t}.maestro"))).unwrap();
+    for t in ["Opening", "Midnight Train", "Finale"] {
+        let s = made(t);
+        assert_eq!((s.name.as_str(), s.songs.len()), (t, 1));
+    }
+    assert_eq!(
+        made("Midnight Train").songs[0],
+        Song {
+            id: 1,
+            ..midnight_train()
+        }
+    );
+    // Its audio is still found.
+    select(&mut h, "Opening");
+    key(&mut h, Key::Enter);
+    until(&mut h, "the audio", |h| says(h, "Opening.wav  0:01"));
+    assert_eq!(the_song(&h).stems[0].file, "Audio/Opening.wav");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the old file");
+}
+
+// --------------------------------------------------------------- the song page
+
+#[test]
+fn a_song_that_cannot_be_saved_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    let app = h.state_mut();
+    assert!(app.create(&dir.path().join("A.maestro"), named("A")));
+    let doc = app.doc.as_mut().unwrap();
+    doc.dirty = true;
+    // A file where the folder should be.
+    std::fs::write(dir.path().join("x"), "").unwrap();
+    doc.path = dir.path().join("x/A.maestro");
+    let other = song_file(dir.path(), &named("B"), 0);
+    h.state_mut().open(&other);
+    assert!(!h.state_mut().close_song());
+    settle(&mut h);
+    click(&mut h, "Songs");
+    let doc = h.state().doc.as_ref().unwrap();
+    assert!(doc.dirty && doc.path.ends_with("x/A.maestro"));
+    assert!(!h
+        .state_mut()
+        .create(&dir.path().join("C.maestro"), named("C")));
+    assert!(!dir.path().join("C.maestro").exists());
+}
+
+#[test]
+fn the_song_page_and_its_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    open_song(&mut h, dir.path());
+    shot(&mut h, "song");
+    // Each part of the page once.
+    for part in ["Timeline", "Tempo", "Audio", "Tempo changes", "Click sound"] {
+        let n = h
+            .query_all_by_role(Role::Label)
+            .filter(|n| n.value().as_deref() == Some(part) && n.rect().height() > 16.0)
+            .count();
+        assert_eq!(n, 1, "{part}");
+    }
+    // Below the timeline: scrolled to first.
+    press(&mut h, "Add tempo change");
+    press(&mut h, "Add cue");
+    shot(&mut h, "song-cues");
+    let s = the_song(&h);
+    assert_eq!((s.cues.len(), s.tempo.len()), (3, 3));
+    assert_eq!((s.cues[2].bar, s.tempo[2].bar), (25, 41));
+    sent(&mut h);
+
+    // The device listened on.
+    click(&mut h, "Preview output");
+    shot(&mut h, "preview-output");
+    click(&mut h, "Device");
+    click(&mut h, "Test");
+    let said = sent(&mut h);
+    assert!(
+        matches!(&said[..], [ToEngine::Audio { settings }] if settings.device.as_deref() == Some("Test")),
+        "{said:?}"
+    );
+    click(&mut h, "Close window");
+    assert!(h.state().audio.is_none());
+
+    // The menu.
+    click(&mut h, "File");
+    shot(&mut h, "file-menu");
+    h.get_by_label_contains("Close song").click();
+    settle(&mut h);
+    assert!(h.state().doc.is_none());
+    h.get_by_label("New song");
+}
+
+#[test]
+fn about_names_what_is_built_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    open_song(&mut h, dir.path());
+    click(&mut h, "File");
+    h.get_by_label_contains("About Maestro").click();
+    settle(&mut h);
+    shot(&mut h, "about");
+    let version = format!("Maestro {}", env!("CARGO_PKG_VERSION"));
+    assert!(h.query_by_label(&version).is_some());
+    assert!(h.query_by_label("LAME").is_some());
+    assert!(h.query_by_label("Symphonia").is_some());
+}
+
+#[test]
+fn keys_listen_to_the_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path());
+    open_song(&mut h, dir.path());
+    sent(&mut h);
+    // Typing a title with a space does not play anything.
+    click(&mut h, "Title");
+    key(&mut h, Key::Space);
+    key(&mut h, Key::T);
+    assert!(sent(&mut h).is_empty());
+    // Out of the field, Space listens to the song.
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Space);
+    assert!(matches!(&sent(&mut h)[..], [ToEngine::Preview { song: 1, from, .. }] if *from == 0.0));
+    // The arrows move the marker by a bar: over the count-in, and back.
+    key(&mut h, Key::ArrowRight);
+    key(&mut h, Key::Space);
+    assert!(
+        matches!(&sent(&mut h)[..], [ToEngine::Preview { from, .. }] if (*from - 2.0).abs() < 1e-6)
+    );
+    key(&mut h, Key::ArrowLeft);
+    click(&mut h, "Listen");
+    assert!(matches!(&sent(&mut h)[..], [ToEngine::Preview { from, .. }] if *from == 0.0));
+    // T beats along only with something to hear.
+    key(&mut h, Key::T);
+    let said = h.state().notice_text().unwrap();
+    assert!(said.contains("Listen to the song first"), "{said}");
+}
+
+#[test]
+fn a_song_has_a_time_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_sized(dir.path(), 1280.0, 1100.0);
+    open_song(&mut h, dir.path());
+    let field = |h: &H| h.get_by_role_and_label(Role::TextInput, "Starts at").rect();
+    h.get_by_role_and_label(Role::TextInput, "Starts at")
+        .scroll_to_me();
+    settle(&mut h);
+    assert!(h.ctx.content_rect().contains_rect(field(&h)));
+    let f = h.get_by_role_and_label(Role::TextInput, "Starts at");
+    f.click();
+    f.type_text("01:02:03:04");
+    settle(&mut h);
+    shot(&mut h, "time-stamp");
+    assert_eq!(
+        the_song(&h).tc_start.map(|t| t.to_string()),
+        Some("01:02:03:04".into())
+    );
+}
+
 #[test]
 fn announcement_files_and_the_spoken_count_in() {
     let dir = tempfile::tempdir().unwrap();
     let say = dir.path().join("Announcements");
     wav(&say.join("Chorus.wav"), 2);
     wav(&say.join("Old take.wav"), 3);
+    wav(&say.join("Other song.wav"), 1);
     for n in 1..=4 {
         wav(&say.join(format!("Count-in/{n}.wav")), 1);
     }
-    let mut h = harness_sized(1280.0, 1100.0);
-    concert(&mut h, dir.path());
-    // The numbers are there already: nothing is spoken in this test.
-    h.get_by_label("Spoken").click();
-    settle(&mut h);
-    let song = |h: &Harness<'static, App>| {
-        h.state()
-            .doc
-            .as_ref()
-            .unwrap()
-            .show
-            .song(2)
-            .unwrap()
-            .clone()
+    // Another song in the folder uses one of them.
+    let other = Song {
+        cues: vec![Cue {
+            text: "Bridge".into(),
+            audio: "Announcements/Other song.wav".into(),
+            ..Cue::default()
+        }],
+        ..named("Ballad")
     };
-    assert!(song(&h).spoken_count);
-    h.get_by_label("Announcements").click();
-    settle(&mut h);
+    song_file(dir.path(), &other, 100);
+    let mut h = harness_sized(dir.path(), 1280.0, 1100.0);
+    open_song(&mut h, dir.path());
+    // The numbers are there already: nothing is spoken in this test.
+    click(&mut h, "Spoken");
+    assert!(the_song(&h).spoken_count);
+    click(&mut h, "Announcements");
+    until(&mut h, "the files", |h| h.query_by_label("2.0 s").is_some());
     assert!(h.query_by_label("The numbers 1 to 4 are ready.").is_some());
     // Four files, and the timeline's legend.
     assert_eq!(h.query_all_by_label("count-in").count(), 5);
-    assert!(h.query_by_label("unused").is_some());
-    assert!(h.query_by_label("2.0 s").is_some());
+    assert_eq!(h.query_all_by_label("unused").count(), 1);
     shot(&mut h, "announcement-files");
-    h.get_by_label("Delete unused files").click();
-    settle(&mut h);
+    click(&mut h, "Delete unused files");
     assert!(h.query_by_label("Delete 1 unused file(s)?").is_some());
     h.get_all_by_label("Delete").last().unwrap().click();
     settle(&mut h);
+    until(&mut h, "the files", |h| {
+        h.query_by_label("unused").is_none()
+    });
     assert!(!say.join("Old take.wav").exists());
     assert!(say.join("Chorus.wav").exists());
-    assert!(h.query_by_label("unused").is_none());
+    assert!(say.join("Other song.wav").exists(), "of another song");
     // The song uses the numbers only while it counts aloud.
-    h.get_by_label("Announcements").click();
-    settle(&mut h);
-    h.get_by_label("Spoken").click();
-    settle(&mut h);
-    assert!(!song(&h).spoken_count);
-    h.get_by_label("Announcements").click();
-    settle(&mut h);
-    assert!(h.query_by_label("No song has a spoken count-in.").is_some());
-    assert_eq!(h.query_all_by_label("unused").count(), 4);
-}
-
-#[test]
-fn songs_get_numbers_of_their_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    let doc = h.state_mut().doc.as_mut().unwrap();
-    doc.show.songs[1].number = "12".into();
-    doc.show.songs[2].number = "E1".into();
-    settle(&mut h);
-    for l in ["1  Opening", "12  Midnight Train", "E1  Finale"] {
-        assert!(h.query_by_label(l).is_some(), "{l}");
-    }
-    assert!(h.query_by_label_contains("is used twice").is_none());
-    shot(&mut h, "song-numbers");
-    h.state_mut().doc.as_mut().unwrap().show.songs[0].number = "12".into();
-    settle(&mut h);
-    assert!(h.query_by_label_contains("No. 12 is used twice").is_some());
+    click(&mut h, "Announcements");
+    click(&mut h, "Spoken");
+    assert!(!the_song(&h).spoken_count);
+    click(&mut h, "Announcements");
+    until(&mut h, "the files", |h| {
+        h.query_all_by_label("unused").count() == 4
+    });
+    assert!(says(&h, "This song has no spoken count-in."));
 }
 
 #[test]
 fn songs_get_their_audio() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
+    let mut h = harness(dir.path());
+    open_song(&mut h, dir.path());
     let song = dir.path().join("Audio/Midnight Train.wav");
     let click = dir.path().join("Audio/MT click.wav");
     sound(&song, 3, true);
@@ -930,16 +943,12 @@ fn songs_get_their_audio() {
         dir.path().join("Audio/broken.wav"),
         dir.path().join("notes.txt"),
     ]);
-    for _ in 0..100 {
-        settle(&mut h);
-        if h.query_by_label_contains("reading").is_none() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    settle(&mut h);
-    let s = h.state().doc.as_ref().unwrap().show.songs[1].clone();
-    let files: Vec<(&str, &str)> = s
+    until(&mut h, "the waveforms", |h| {
+        ["Midnight Train.wav  0:03", "Pads.wav  0:01"]
+            .iter()
+            .all(|t| h.query_by_label(t).is_some())
+    });
+    let files: Vec<(&str, &str)> = the_song(&h)
         .stems
         .iter()
         .map(|s| (s.file.as_str(), s.role.as_str()))
@@ -948,129 +957,159 @@ fn songs_get_their_audio() {
     assert_eq!(files[1], ("Audio/MT click.wav", "Click"));
     assert_eq!(files[2], (far.to_str().unwrap(), "Pads"));
     assert_eq!(files.len(), 3, "the broken file and the text are left out");
-    assert!(h.query_by_label_contains("broken.wav").is_some());
-    assert!(h
-        .query_by_label_contains("Midnight Train.wav  0:03")
-        .is_some());
+    assert!(says(&h, "broken.wav"));
+    h.get_by_label("Add audio files").scroll_to_me();
+    settle(&mut h);
     shot(&mut h, "audio");
     // Undone in one step.
     h.state_mut().undo();
     settle(&mut h);
-    assert!(h.state().doc.as_ref().unwrap().show.songs[1]
-        .stems
-        .is_empty());
+    assert!(the_song(&h).stems.is_empty());
 }
 
 #[test]
 fn the_tempo_is_found_in_the_audio() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_sized(1280.0, 1000.0);
-    concert(&mut h, dir.path());
+    let mut h = harness_sized(dir.path(), 1280.0, 1000.0);
+    open_song(&mut h, dir.path());
     let song = dir.path().join("Audio/Groove.wav");
     sound(&song, 20, true);
     h.state_mut().add_stems(vec![song]);
     settle(&mut h);
-    h.get_by_label("Detect tempo").click();
-    for _ in 0..500 {
-        settle(&mut h);
-        if !h.state().detecting() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    settle(&mut h);
-    let s = h.state().doc.as_ref().unwrap().show.songs[1].clone();
+    // Later than edits are taken together.
+    std::thread::sleep(Duration::from_millis(1100));
+    press(&mut h, "Detect tempo");
+    until(&mut h, "the tempo", |h| !h.state().detecting());
+    let s = the_song(&h).clone();
     assert_eq!(s.tempo.len(), 1, "{:?}", s.tempo);
     assert!((s.tempo[0].bpm - 120.0).abs() < 0.2, "{:?}", s.tempo);
     assert!(s.beats.len() >= 38, "{}", s.beats.len());
     assert!(s.start_secs < 0.01, "{}", s.start_secs);
     assert_eq!(s.tempo[0].beats, 4, "no accents: 4/4");
-    assert!(h.query_by_label_contains("120.0 BPM").is_some());
+    assert_eq!(s.mode, TempoMode::Grid, "steady");
+    assert!(says(&h, "120.0 BPM") && says(&h, "the tempo is steady"));
     shot(&mut h, "tempo");
+
+    // Counted half as fast, and back.
+    press(&mut h, "Half tempo");
+    assert!((the_song(&h).tempo[0].bpm - 60.0).abs() < 0.1);
+    press(&mut h, "Double tempo");
+    assert!((the_song(&h).tempo[0].bpm - 120.0).abs() < 0.2);
+    // The click on every beat of the recording.
+    press(&mut h, "Every beat");
+    assert_eq!(the_song(&h).mode, TempoMode::Free);
+    press(&mut h, "Steady grid");
+    assert_eq!(the_song(&h).mode, TempoMode::Grid);
+    press(&mut h, "Tap along");
+    assert!(says(&h, "Start listening, then press T on every beat"));
+    shot(&mut h, "tempo-tap");
     // Undo takes it all back.
-    h.state_mut().undo();
+    for _ in 0..8 {
+        h.state_mut().undo();
+    }
     settle(&mut h);
-    assert!(h.state().doc.as_ref().unwrap().show.songs[1]
-        .beats
-        .is_empty());
+    assert!(the_song(&h).beats.is_empty());
 }
 
-fn wait_export(h: &mut Harness<'static, App>) {
-    for _ in 0..500 {
-        settle(h);
-        if !h.state().exporting() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the export did not end");
-}
+// -------------------------------------------------------------------- exporting
 
 #[test]
-fn click_tracks_are_exported() {
+fn a_song_is_exported() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_sized(1280.0, 1000.0);
-    concert(&mut h, dir.path());
-    sound(&dir.path().join("Audio/Train.wav"), 3, true);
-    h.state_mut()
-        .add_stems(vec![dir.path().join("Audio/Train.wav")]);
-    h.state_mut().toggle_export();
+    let mut h = harness_sized(dir.path(), 1280.0, 1000.0);
+    open_song(&mut h, dir.path());
+    let audio = dir.path().join("Audio/Train.wav");
+    sound(&audio, 3, true);
+    h.state_mut().add_stems(vec![audio]);
+    let song = &mut h.state_mut().doc.as_mut().unwrap().show.songs[0];
+    song.tc_start = "01:00:00:00".parse().ok();
     settle(&mut h);
+    click(&mut h, "Export");
     shot(&mut h, "export");
-    h.get_by_label("Export files").click();
-    settle(&mut h);
-    wait_export(&mut h);
     let out = dir.path().join("Export");
-    for f in [
-        "1 Opening.wav",
-        "2 Midnight Train.wav",
-        "3 Finale.wav",
-        "Export summary.txt",
-    ] {
-        assert!(out.join(f).exists(), "{f}");
-    }
-    assert!(h.query_by_label_contains("Exported 3 file(s)").is_some());
-
-    // The setlist in one file sets the songs' timecode starts.
-    h.get_by_label("The whole setlist in one file").click();
-    settle(&mut h);
-    shot(&mut h, "export-setlist");
-    h.get_by_label("Export files").click();
-    settle(&mut h);
-    wait_export(&mut h);
-    assert!(out.join("Tour.wav").exists());
-    let show = &h.state().doc.as_ref().unwrap().show;
-    let rate = show.rate;
-    let starts: Vec<String> = show
-        .songs
-        .iter()
-        .map(|s| s.tc_start.unwrap().format(rate))
-        .collect();
-    assert_eq!(starts[0], "00:00:00:00");
-    // Song 1: count-in + 64 bars (32 of 4/4 at 120, 32 of 6/8 at 132.5) and 5 s between.
-    assert!(starts[1] > starts[0] && starts[2] > starts[1], "{starts:?}");
+    click(&mut h, "Export files");
+    until(&mut h, "the export", |h| !h.state().exporting());
+    assert!(says(&h, "Exported 1 file to"));
+    let made = std::fs::read(out.join("Midnight Train.wav")).unwrap();
+    assert_eq!(&made[..4], b"RIFF");
     let summary = std::fs::read_to_string(out.join("Export summary.txt")).unwrap();
-    assert!(summary.contains(&format!("TC {}", starts[2])), "{summary}");
+    assert!(summary.contains("Midnight Train.wav"), "{summary}");
+    assert!(summary.contains("TC 01:00:00:00"), "{summary}");
+
+    // As MP3, under its own number.
+    h.state_mut().doc.as_mut().unwrap().show.songs[0].number = "7a".into();
+    click(&mut h, "MP3");
+    shot(&mut h, "export-mp3");
+    click(&mut h, "Export files");
+    until(&mut h, "the export", |h| !h.state().exporting());
+    let mp3 = std::fs::metadata(out.join("7a Midnight Train.mp3")).unwrap();
+    assert!(mp3.len() > 10_000, "{}", mp3.len());
 }
+
+/// Ticked in the list, each with its own settings; one that is gone does not
+/// stop the others.
+#[test]
+fn several_songs_are_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    for (title, format) in [
+        ("One", mae_core::export::Format::Wav),
+        ("Two", mae_core::export::Format::Mp3),
+    ] {
+        let path = song_file(dir.path(), &steady(title, 120.0, 4), 0);
+        let mut show = file::load(&path).unwrap();
+        show.export.format = format;
+        file::save(&show, &path).unwrap();
+    }
+    song_file(dir.path(), &steady("Three", 120.0, 4), 0);
+    let mut h = harness(dir.path());
+    until(&mut h, "the songs", |h| listed(h).len() == 3);
+    click(&mut h, "Select One");
+    click(&mut h, "Select Two");
+    shot(&mut h, "start-ticked");
+    click(&mut h, "Export 2 songs");
+    until(&mut h, "the export", |h| !h.state().exporting());
+    assert!(h.query_by_label("2 songs exported").is_some());
+    shot(&mut h, "export-songs");
+    let out = dir.path().join("Export");
+    for f in ["One.wav", "Two.mp3"] {
+        assert!(out.join(f).is_file(), "{f}");
+    }
+    assert!(!out.join("Three.wav").exists());
+    let summary = std::fs::read_to_string(out.join("Export summary.txt")).unwrap();
+    assert!(summary.contains("One.wav") && summary.contains("Two.mp3"));
+    click(&mut h, "Done");
+    assert!(h.query_by_label("2 songs exported").is_none());
+
+    h.state_mut().export_files(vec![
+        dir.path().join("Gone.maestro"),
+        dir.path().join("Three.maestro"),
+    ]);
+    until(&mut h, "the export", |h| !h.state().exporting());
+    assert!(h.query_by_label("1 of 2 songs exported").is_some());
+    assert!(says(&h, "Not exported: "));
+    assert!(out.join("Three.wav").is_file());
+    shot(&mut h, "export-songs-problem");
+}
+
+// ------------------------------------------------------------------------ sizes
 
 /// The song page and its windows in the smallest window: everything can be reached.
 #[test]
 fn the_song_page_fits_the_smallest_window() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness_sized(maestro::MIN_SIZE[0], maestro::MIN_SIZE[1]);
-    concert(&mut h, dir.path());
-    sound(&dir.path().join("Audio/Train.wav"), 3, true);
-    h.state_mut()
-        .add_stems(vec![dir.path().join("Audio/Train.wav")]);
-    for _ in 0..20 {
-        settle(&mut h);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let [w, height] = maestro::MIN_SIZE;
+    let mut h = harness_sized(dir.path(), w, height);
+    open_song(&mut h, dir.path());
+    let audio = dir.path().join("Audio/Train.wav");
+    sound(&audio, 3, true);
+    h.state_mut().add_stems(vec![audio]);
+    until(&mut h, "the waveform", |h| says(h, "Train.wav  0:03"));
     let window = h.ctx.content_rect();
     shot(&mut h, "small-song");
     for (label, name) in [
+        ("Detect tempo", "small-song-tempo"),
         ("Add audio files", "small-song-audio"),
-        ("Add tempo change", "small-song-tempo"),
+        ("Add tempo change", "small-song-changes"),
         ("Add cue", "small-song-cues"),
     ] {
         h.get_by_label(label).scroll_to_me();
@@ -1082,7 +1121,7 @@ fn the_song_page_fits_the_smallest_window() {
         );
     }
     // The end of a row, which is wider than the page.
-    let last = |h: &Harness<'static, App>| {
+    let last = |h: &H| {
         let r = h.get_all_by_label("Remove cue").last().unwrap().rect();
         r
     };
@@ -1105,9 +1144,9 @@ fn the_song_page_fits_the_smallest_window() {
 #[test]
 fn a_very_long_song_stays_fluent() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness();
-    concert(&mut h, dir.path());
-    let song = &mut h.state_mut().doc.as_mut().unwrap().show.songs[1];
+    let mut h = harness(dir.path());
+    open_song(&mut h, dir.path());
+    let song = &mut h.state_mut().doc.as_mut().unwrap().show.songs[0];
     song.bars = mae_core::show::MAX_BARS;
     song.cues = (0..200)
         .map(|i| Cue {
@@ -1128,12 +1167,29 @@ fn a_very_long_song_stays_fluent() {
 }
 
 /// What the screen reader sees: text, its rectangle in points, whether it is a label.
-fn drawn(h: &Harness<'static, App>, scale: f32) -> Vec<(String, egui::Rect, bool)> {
-    use egui_kittest::kittest::NodeT;
+/// Without what the song page has scrolled away under the bars at the bottom.
+fn drawn(h: &H) -> Vec<(String, egui::Rect, bool)> {
+    let bars = h.query_by_label("Listen").map(|listen| {
+        // All of the page, but not the bars: as far up as "Listen" is not in it.
+        let mut page = h.get_by_label("Add cue").accesskit_node();
+        while let Some(up) = page.parent() {
+            if listen.accesskit_node().is_descendant_of(&up) {
+                break;
+            }
+            page = up;
+        }
+        (page, listen.rect().top())
+    });
     let mut out = Vec::new();
     for node in h.root().children_recursive() {
         let n = node.accesskit_node();
-        let Some(b) = n.bounding_box() else { continue };
+        if n.bounding_box().is_none() {
+            continue;
+        }
+        let hidden = |(page, top)| node.rect().bottom() > top && n.is_descendant_of(&page);
+        if bars.is_some_and(hidden) {
+            continue;
+        }
         let text = n
             .label()
             .or_else(|| n.value())
@@ -1142,17 +1198,14 @@ fn drawn(h: &Harness<'static, App>, scale: f32) -> Vec<(String, egui::Rect, bool
         if text.is_empty() {
             continue;
         }
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(b.x0 as f32 / scale, b.y0 as f32 / scale),
-            egui::pos2(b.x1 as f32 / scale, b.y1 as f32 / scale),
-        );
-        out.push((text, rect, format!("{:?}", n.role()) == "Label"));
+        out.push((text, node.rect(), n.role() == Role::Label));
     }
     out
 }
 
-/// Start page, setup, EDIT and SHOW at the minimum size, 1280×720, 1920×1080 and 2560×1440,
-/// each at 100, 150 and 200 % display scaling: nothing cut off at the sides, no texts on each other.
+/// The list, the form for a new song and the song page at the minimum size, 1280×720,
+/// 1920×1080 and 2560×1440, each at 100, 150 and 200 % display scaling: nothing cut off
+/// at the sides, no texts on each other.
 #[test]
 fn every_size_and_scaling_fits() {
     config();
@@ -1168,53 +1221,35 @@ fn every_size_and_scaling_fits() {
                 (w / scale).max(maestro::MIN_SIZE[0]),
                 (h / scale).max(maestro::MIN_SIZE[1]),
             ];
-            let mut app = App::new(&egui::Context::default(), None, false);
-            app.dialogs = false;
-            let mut b = Harness::builder()
-                .with_size(egui::vec2(size[0], size[1]))
-                .with_pixels_per_point(scale);
-            if std::env::var_os("MAESTRO_SHOTS").is_some() {
-                b = b.wgpu();
-            }
-            let mut harness = b.build_ui_state(
-                |ui, app: &mut App| {
-                    maestro::theme::apply(ui.ctx());
-                    app.logic(ui.ctx());
-                    app.ui_root(ui);
-                },
-                app,
-            );
-            settle(&mut harness);
-            let window = harness.ctx.content_rect();
+            let dir = tempfile::tempdir().unwrap();
+            three_songs(dir.path());
+            let mut app = App::new(&egui::Context::default(), None);
+            app.settings = Settings {
+                folder: Some(dir.path().to_path_buf()),
+                ..Settings::default()
+            };
+            let mut h = window(app, size[0], size[1], scale);
+            until(&mut h, "the songs", |h| listed(h).len() == 3);
+            let area = h.ctx.content_rect();
             let name = format!("size-{}x{}@{scale}", size[0] as u32, size[1] as u32);
-            let mut check = |h: &mut Harness<'static, App>, page: &str| {
-                let items = drawn(h, scale);
+            let mut check = |h: &mut H, page: &str| {
+                let items = drawn(h);
                 assert!(items.len() > 5, "{page}: only {} texts seen", items.len());
-                for p in maestro::ui_kit::layout_problems(window, &items) {
+                for p in maestro::ui_kit::layout_problems(area, &items) {
                     problems.push(format!("{name} {page}: {p}"));
                 }
                 shot(h, &format!("{name}-{page}"));
             };
-            check(&mut harness, "start");
-            let dir = tempfile::tempdir().unwrap();
-            harness.state_mut().create(&dir.path().join("Tour"));
-            settle(&mut harness);
-            check(&mut harness, "edit");
-            for step in [
-                maestro::app_setup::Step::Audio,
-                maestro::app_setup::Step::Timecode,
-            ] {
-                harness.state_mut().setup = Some(step);
-                settle(&mut harness);
-                check(&mut harness, &format!("setup-{step:?}").to_lowercase());
-            }
-            harness.state_mut().setup = None;
-            settle(&mut harness);
-            harness
-                .get_by_role_and_label(egui::accesskit::Role::Button, "Show")
-                .click();
-            settle(&mut harness);
-            check(&mut harness, "show");
+            check(&mut h, "start");
+            // Behind the form the list goes on: only the form is looked at.
+            h.state_mut().open_new_form();
+            settle(&mut h);
+            let create = h.get_by_label("Create song").rect();
+            assert!(area.contains_rect(create), "{name}: {create:?}");
+            shot(&mut h, &format!("{name}-new-song"));
+            h.state_mut().start.form = None;
+            open_song(&mut h, dir.path());
+            check(&mut h, "song");
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));

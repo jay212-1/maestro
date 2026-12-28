@@ -103,7 +103,7 @@ pub enum Cut {
     /// A file for each song.
     #[default]
     Songs,
-    /// The setlist in one file, songs one after the other.
+    /// The setlist in one file (up to 1.4): exported like [`Cut::Songs`].
     Setlist,
 }
 
@@ -120,15 +120,13 @@ pub struct Export {
     pub kbps: u32,
     /// Each channel a file of its own (mono).
     pub split: bool,
+    /// Not used any more, like `gap_secs`, `set_tc` and `start_tc`: kept as
+    /// files up to 1.4 have them.
     pub cut: Cut,
-    /// Between songs of the setlist file.
     pub gap_secs: f64,
-    /// After a setlist export, the songs' timecode starts follow the file.
     pub set_tc: bool,
-    /// Where the files went last time; empty: "Export" next to the show.
+    /// Where the files go; empty: "Export" next to the song's file.
     pub folder: String,
-    /// Where the setlist file starts on the timecode; none: where its first
-    /// song starts now, or 00:00:00:00.
     pub start_tc: Option<crate::show::Timecode>,
 }
 
@@ -348,6 +346,18 @@ mod tests {
             Preset::WithSong.channels()[0].content.label(),
             "All audio, no click L"
         );
+    }
+
+    #[test]
+    fn settings_of_a_setlist_export_are_still_read() {
+        let text = r#"{"cut":"setlist","gap_secs":2.5,"set_tc":false,"start_tc":"01:00:00:00",
+            "format":"mp3","folder":"Out"}"#;
+        let e: Export = serde_json::from_str(text).unwrap();
+        assert_eq!((e.cut, e.gap_secs, e.set_tc), (Cut::Setlist, 2.5, false));
+        assert_eq!(e.start_tc.unwrap().to_string(), "01:00:00:00");
+        assert_eq!((e.format, e.folder.as_str()), (Format::Mp3, "Out"));
+        let back: Export = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
     }
 
     #[test]

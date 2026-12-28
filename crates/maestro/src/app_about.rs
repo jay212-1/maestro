@@ -1,19 +1,10 @@
-//! File › About Maestro: version, licence, and the NDI notice the NDI
-//! licence asks for (see NOTICE).
+//! File › About Maestro: version, licence and what is built in (see NOTICE).
 
 use crate::app::App;
 use crate::look;
 use crate::theme;
 use crate::ui_buttons::Icon;
 use egui::RichText;
-
-pub const NDI_TRADEMARK: &str = "NDI® is a registered trademark of Vizrt NDI AB.";
-pub const NDI_SITE: &str = "https://ndi.video";
-
-/// A link to ndi.video, as the NDI licence asks for wherever NDI is chosen.
-pub fn ndi_link(ui: &mut egui::Ui) {
-    ui.hyperlink_to(RichText::new("ndi.video").small(), NDI_SITE);
-}
 
 impl App {
     pub(crate) fn about_window(&mut self, ctx: &egui::Context) {
@@ -30,19 +21,16 @@ impl App {
                         .color(crate::ui_kit::c::TEXT_STRONG),
                 );
             });
-            ui.label("Click, cues and conductor screen of the Showtime Suite.");
+            ui.label("Click tracks with cues and announcements, part of the Showtime Suite.");
             ui.label(RichText::new("Licence: MIT or Apache-2.0.").color(theme::MUTED));
-            look::section(ui, "NDI");
-            ui.label(NDI_TRADEMARK);
+            look::section(ui, "Built in");
             ui.label(
-                "Maestro uses the NDI runtime installed on this computer and does not include it. \
-                     The NDI runtime is licensed under its own terms; Maestro is not a product of \
-                     Vizrt NDI AB. The terms for the NDI parts are in the NOTICE file.",
+                "MP3 files are written with LAME (LGPL) and audio files are read with Symphonia \
+                 (MPL-2.0). The details are in the NOTICE file.",
             );
             ui.horizontal(|ui| {
-                ui.hyperlink_to("ndi.video", NDI_SITE);
-                ui.hyperlink_to("NDI Tools", "https://ndi.video/tools/");
-                ui.hyperlink_to("NDI SDK licence", "https://ndi.link/ndisdk_license");
+                ui.hyperlink_to("LAME", "https://lame.sourceforge.io");
+                ui.hyperlink_to("Symphonia", "https://github.com/pdeljanov/Symphonia");
             });
         });
         if !open {

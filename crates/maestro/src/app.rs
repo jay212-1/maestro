@@ -1,20 +1,22 @@
-//! The window: the open show, EDIT and SHOW, the top bar and the status bar.
+//! The window: the open song, saving and undoing, the bars around the page.
 
-use crate::settings::Settings;
+use crate::settings::{Defaults, Settings};
 use crate::theme;
-use crate::ui_buttons::{button, Icon, H};
-use egui::{Color32, RichText, ViewportCommand};
-use mae_core::ipc::{AudioSettings, Status, ToEngine};
-use mae_core::show::{Id, Song};
-use mae_core::{file, Show};
-use mae_engine::link::{EngineState, Link};
+use crate::ui_buttons::{button, icon_only, Icon};
+use crate::ui_kit::{sp, ts};
+use egui::{Color32, RichText, Slider, ViewportCommand};
+use mae_audio::listen::Listener;
+use mae_core::export::Cut;
+use mae_core::ipc::{AudioSettings, PreviewAt, Status, ToEngine};
+use mae_core::show::{Kind, Song};
+use mae_core::{file, library, Show};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// A change is written this long after the last edit.
 const SAVE_AFTER: Duration = Duration::from_millis(800);
-/// An edit reaches the engine this long after it was made.
+/// An edit reaches the listener this long after it was made.
 const LOAD_AFTER: Duration = Duration::from_millis(200);
 /// Edits closer together than this are undone together.
 const UNDO_STEP: Duration = Duration::from_secs(1);
@@ -23,14 +25,7 @@ const NOTICE: Duration = Duration::from_secs(6);
 /// Something went wrong: longer, so it can be read.
 const PROBLEM: Duration = Duration::from_secs(15);
 
-/// EDIT (prepare) and SHOW (nothing can be changed by accident).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Mode {
-    #[default]
-    Edit,
-    Show,
-}
-
+/// The open file. Its show holds exactly one song.
 pub struct Doc {
     pub show: Show,
     pub path: PathBuf,
@@ -39,119 +34,92 @@ pub struct Doc {
     changed: Instant,
 }
 
-/// What a confirmed "leave show mode" leads to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ask {
-    Edit,
-    Quit,
+/// An old show with several songs: asking whether to make a file of each.
+pub struct Split {
+    path: PathBuf,
+    show: Show,
+    songs: usize,
 }
 
-/// An announcement that was made: show, song, text, file.
-type Spoken = (PathBuf, Id, String, Result<String, String>);
+/// An announcement that was made: song file, text, WAV file.
+type Spoken = (PathBuf, String, Result<String, String>);
 
 pub struct App {
     pub settings: Settings,
     pub doc: Option<Doc>,
-    pub mode: Mode,
     /// `None` in tests.
-    pub link: Option<Link>,
-    /// What the engine said last.
+    pub listener: Option<Listener>,
+    /// What the listener said last.
     pub status: Status,
-    /// Without a link (tests): what would have been sent.
+    /// Without a listener (tests): what would have been sent.
     pub sent: Vec<ToEngine>,
-    /// The song being edited; none: the show's settings.
-    pub edit: Option<Id>,
-    /// The audio window is open.
+    /// The preview output window is open.
     pub audio: Option<AudioSettings>,
-    /// The start screen's form.
+    /// The start window's list and form.
     pub start: crate::app_start::StartState,
-    /// The new show is being set up: which step.
-    pub setup: Option<crate::app_setup::Step>,
     pub importing: Option<crate::app_import::Importing>,
-    /// The NDI name being typed.
-    pub(crate) ndi_name: Option<String>,
-    /// NDI settings the engine may not have answered yet.
-    pub(crate) ndi_sent: Option<(mae_core::ipc::NdiSettings, Instant)>,
+    /// File dialogs (off in tests).
+    pub dialogs: bool,
+    /// Asking whether to split an old show.
+    pub split: Option<Split>,
     pub(crate) about_open: bool,
-    pub displays: Vec<crate::app_screen::Disp>,
-    pub(crate) displays_at: Option<std::time::Instant>,
-    pub(crate) clock: mae_view::clock::ViewClock,
-    pub(crate) shown: mae_view::clock::Shown,
-    pub(crate) screen_started: Option<std::time::Instant>,
-    pub(crate) screen_open: bool,
-    pub(crate) frames: crate::app_screen::FrameMeter,
-    pub(crate) sync: Option<crate::app_sync::SyncWindow>,
-    pub(crate) tc_edit: crate::app_sync::TcEdit,
     pub(crate) ctx: egui::Context,
-    pub(crate) taps: Vec<(usize, Instant)>,
-    pub(crate) speaking: Vec<(Id, String)>,
+    /// Announcements being spoken: song file and text.
+    pub(crate) speaking: Vec<(PathBuf, String)>,
     pub(crate) spoken: (mpsc::Sender<Spoken>, mpsc::Receiver<Spoken>),
     /// The announcement files window is open.
     pub(crate) files: Option<crate::app_files::FilesWindow>,
     pub(crate) jobs: crate::app_files::Jobs,
-    /// The song being edited and its beats, worked out once.
-    pub(crate) edit_time: mae_view::clock::Shown,
+    /// The song and its beats, worked out once.
+    pub(crate) edit_time: crate::song_time::Shown,
     pub(crate) waves: crate::app_stems::Waves,
     pub(crate) export: Option<crate::app_export::ExportWindow>,
     pub(crate) export_job: Option<crate::app_export::ExportJob>,
-    /// Listening in the editor: where the engine said it was, and when.
-    pub(crate) preview_seen: Option<(mae_core::ipc::PreviewAt, Instant)>,
-    /// Where listening starts, per song.
-    pub(crate) cursor: std::collections::HashMap<Id, f64>,
-    /// Which part of a song the timeline shows.
-    pub(crate) views: std::collections::HashMap<Id, crate::app_timeline::View>,
+    /// Listening: where the listener said it was, and when.
+    pub(crate) preview_seen: Option<(PreviewAt, Instant)>,
+    /// The marker: where listening starts.
+    pub(crate) cursor: f64,
+    /// Which part of the song the timeline shows.
+    pub(crate) view: crate::app_timeline::View,
     /// Levels of the click and of the audio when listening.
     pub(crate) preview_db: (f32, f32),
-    /// Finding a song's tempo.
+    /// Finding the song's tempo.
     pub(crate) tempo_job: Option<crate::app_tempo::TempoJob>,
-    /// Lengths for the setlist, worked out once per change.
-    pub(crate) lengths: std::collections::HashMap<Id, (Song, f64)>,
-    /// How long the songs' audio is.
+    /// How long the song's audio is.
     pub(crate) audio_lengths: crate::app_lengths::Lengths,
-    pub(crate) seen_selected: Option<Id>,
-    /// The engine does not have the latest edit yet.
+    /// Beats tapped along with the song.
+    pub(crate) tap: crate::app_tempo::Taps,
+    /// Taps on a row of the tempo table.
+    pub(crate) row_taps: Vec<(usize, Instant)>,
+    pub(crate) tc_edit: crate::app_edit::TcEdit,
+    /// The listener does not have the latest edit yet.
     load_at: Option<Instant>,
     undo: Vec<Show>,
     /// What was undone, until the next edit.
     redo: Vec<Show>,
     undo_at: Option<Instant>,
-    /// File dialogs (off in tests).
-    pub dialogs: bool,
-    ask: Option<Ask>,
-    /// The person confirmed closing the window.
+    /// All is saved and the window may close.
     closing: bool,
     told_pulse: Option<Instant>,
     notice: Option<(String, Color32, Instant)>,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, open: Option<PathBuf>, show_mode: bool) -> Self {
+    pub fn new(ctx: &egui::Context, open: Option<PathBuf>) -> Self {
         theme::apply(ctx);
         let mut app = App {
             settings: Settings::load(),
             doc: None,
-            mode: Mode::Edit,
-            link: None,
+            listener: None,
             status: Status::default(),
             sent: Vec::new(),
-            edit: None,
             audio: None,
             start: Default::default(),
-            setup: None,
             importing: None,
-            ndi_name: None,
+            dialogs: true,
+            split: None,
             about_open: false,
-            displays: Vec::new(),
-            displays_at: None,
-            clock: Default::default(),
-            shown: Default::default(),
-            screen_started: None,
-            screen_open: false,
-            frames: Default::default(),
-            sync: None,
-            tc_edit: Default::default(),
             ctx: ctx.clone(),
-            taps: Vec::new(),
             speaking: Vec::new(),
             spoken: mpsc::channel(),
             files: None,
@@ -161,44 +129,39 @@ impl App {
             export: None,
             export_job: None,
             preview_seen: None,
-            cursor: Default::default(),
-            views: Default::default(),
+            cursor: 0.0,
+            view: Default::default(),
             preview_db: (-6.0, 0.0),
             tempo_job: None,
-            lengths: Default::default(),
-            seen_selected: None,
-            load_at: None,
             audio_lengths: Default::default(),
+            tap: Default::default(),
+            row_taps: Vec::new(),
+            tc_edit: Default::default(),
+            load_at: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            ndi_sent: None,
             undo_at: None,
-            dialogs: true,
-            ask: None,
             closing: false,
             told_pulse: None,
             notice: None,
         };
         if let Some(p) = open {
             app.open(&p);
-            if show_mode && app.doc.is_some() {
-                app.mode = Mode::Show;
-            }
         }
         app
     }
 
-    // -------------------------------------------------------------- show
+    // -------------------------------------------------------------- file
 
-    /// False: the show that was open stays (the message says why).
-    pub fn create(&mut self, path: &Path) -> bool {
-        // The open show first: the new one may replace its file.
-        if self.busy() || !self.save() {
+    /// A new file with this song, opened. False: nothing changed (the
+    /// message says why).
+    pub fn create(&mut self, path: &Path, mut song: Song) -> bool {
+        if !self.save() {
             return false;
         }
-        // "Tour 1.5" must not lose its ".5".
+        // "Song 1.5" must not lose its ".5".
         let path = match path.extension() {
-            Some(e) if e == file::EXTENSION => path.to_path_buf(),
+            Some(e) if e.eq_ignore_ascii_case(file::EXTENSION) => path.to_path_buf(),
             _ => {
                 let mut p = path.as_os_str().to_owned();
                 p.push(".");
@@ -206,60 +169,79 @@ impl App {
                 PathBuf::from(p)
             }
         };
-        let show = Show {
-            name: path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default(),
-            ..Show::default()
-        };
-        if let Err(e) = file::save(&show, &path) {
-            self.say(format!("Could not create the show: {e}"), theme::ERROR);
+        if path.exists() {
+            let text = format!("Could not make the song: {} exists already", path.display());
+            self.say(text, theme::ERROR);
             return false;
         }
-        let ok = self.close_show();
+        song.id = 1;
+        song.kind = Kind::Song;
+        if song.title.trim().is_empty() {
+            song.title = stem(&path);
+        }
+        // Click and export as in the song closed last.
+        let show = Show {
+            name: song.title.clone(),
+            songs: vec![song],
+            ..self.settings.blank()
+        };
+        if let Err(e) = file::save(&show, &path) {
+            self.say(format!("Could not make the song: {e}"), theme::ERROR);
+            return false;
+        }
+        let ok = self.close_song();
         if ok {
             self.set_doc(show, path);
         }
         ok
     }
 
+    /// Open a song. An old show with several songs asks first (see `Split`).
     pub fn open(&mut self, path: &Path) {
-        // Saved first: it may be the same file. Read before the open show is
+        // Saved first: it may be the same file. Read before the open song is
         // closed: it stays if this one cannot be opened.
-        if self.busy() || !self.save() {
+        if !self.save() {
             return;
         }
-        match file::load(path) {
-            Ok(show) => {
-                if !self.close_show() {
-                    return;
-                }
-                if let Err(e) = file::backup(path) {
-                    tracing::warn!("backup: {e}");
-                }
-                self.set_doc(show, path.to_path_buf());
+        let mut show = match file::load(path) {
+            Ok(show) => show,
+            Err(e) => {
+                let text = format!("Could not open {}: {e}", path.display());
+                return self.say(text, theme::ERROR);
             }
-            Err(e) => self.say(
-                format!("Could not open {}: {e}", path.display()),
-                theme::ERROR,
-            ),
+        };
+        let path = std::path::absolute(path).unwrap_or(path.to_path_buf());
+        if library::needs_split(&show) {
+            let songs = show.songs.iter().filter(|s| !s.is_text()).count();
+            if songs == 0 {
+                let text = format!("There is no song in {}", path.display());
+                return self.say(text, theme::WARN);
+            }
+            self.split = Some(Split { path, show, songs });
+            return;
         }
+        library::ensure_song(&mut show, &stem(&path));
+        if !self.close_song() {
+            return;
+        }
+        if let Err(e) = file::backup(&path) {
+            tracing::warn!("backup: {e}");
+        }
+        self.set_doc(show, path);
     }
 
     fn set_doc(&mut self, show: Show, path: PathBuf) {
-        // Absolute: a restarted window may start in another folder.
+        // Absolute: the list must find it from anywhere.
         let path = std::path::absolute(&path).unwrap_or(path);
         self.settings.remember(&path);
-        self.finish_setup();
-        self.mode = Mode::Edit;
-        self.edit = show.songs.first().map(|s| s.id);
         self.undo.clear();
         self.redo.clear();
-        self.cursor.clear();
-        self.views.clear();
-        self.taps.clear();
         self.undo_at = None;
+        self.cursor = 0.0;
+        self.view = Default::default();
+        self.tap = Default::default();
+        self.row_taps.clear();
+        self.tc_edit = Default::default();
         self.load_at = Some(Instant::now());
         self.doc = Some(Doc {
             show,
@@ -268,37 +250,28 @@ impl App {
             changed: Instant::now(),
         });
         self.files = None;
+        self.export = None;
+        self.jobs.count_failed = 0;
         self.complete_count();
-    }
-
-    pub(crate) fn ask_create(&mut self) {
-        if !self.dialogs {
-            return;
-        }
-        let dir = crate::settings::default_show_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        if let Some(p) = rfd::FileDialog::new()
-            .add_filter("Maestro show", &[file::EXTENSION])
-            .set_directory(dir)
-            .set_file_name(format!("New show.{}", file::EXTENSION))
-            .save_file()
-        {
-            if self.create(&p) {
-                self.start_setup();
-            }
-        }
     }
 
     pub(crate) fn ask_open(&mut self) {
         if !self.dialogs {
             return;
         }
-        let mut d = rfd::FileDialog::new().add_filter("Maestro show", &[file::EXTENSION]);
+        let mut d = rfd::FileDialog::new().add_filter("Maestro song", &[file::EXTENSION]);
         if let Some(dir) = self.settings.recent.first().and_then(|p| p.parent()) {
             d = d.set_directory(dir);
         }
         if let Some(p) = d.pick_file() {
             self.open(&p);
+        }
+    }
+
+    /// The form for a new song, on the start window.
+    fn new_song(&mut self) {
+        if self.close_song() {
+            self.open_new_form();
         }
     }
 
@@ -323,98 +296,86 @@ impl App {
         }
     }
 
-    /// The timecode runs a song: no other show now.
-    fn busy(&mut self) -> bool {
-        let busy = self.doc.is_some() && self.status.playing.is_some();
-        if busy {
-            self.say(
-                "The timecode is running a song: stop it there first".into(),
-                theme::WARN,
-            );
-        }
-        busy
-    }
-
-    /// False (and the show stays open) when it could not be saved.
-    fn close_show(&mut self) -> bool {
-        if self.busy() {
+    /// Back to the list of songs. False (and the song stays open) when it
+    /// could not be saved.
+    pub fn close_song(&mut self) -> bool {
+        if !self.save() {
             return false;
         }
-        let ok = self.save();
-        if ok && self.doc.is_some() {
+        if self.doc.is_some() {
+            self.keep_defaults();
             self.load_at = None;
+            self.send(ToEngine::PreviewStop);
             self.send(ToEngine::Load {
                 show: Box::default(),
                 dir: PathBuf::new(),
             });
-        }
-        if ok {
             self.stop_detect();
             self.doc = None;
-            self.mode = Mode::Edit;
-            self.finish_setup();
+            self.preview_seen = None;
+            self.files = None;
+            self.export = None;
         }
-        ok
+        self.start.refresh = true;
+        true
     }
 
-    /// To the engine; it gets the latest edits first.
+    /// The next new song sounds and is exported like this one.
+    fn keep_defaults(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let mut export = doc.show.export.clone();
+        // Of an old show with its setlist in one file.
+        export.cut = Cut::Songs;
+        export.start_tc = None;
+        let new = Defaults {
+            click: Some(doc.show.click),
+            export: Some(export),
+        };
+        if self.settings.defaults != new {
+            self.settings.defaults = new;
+            self.settings.save();
+        }
+    }
+
+    /// Make a file of each song of the show that was asked about.
+    fn split_now(&mut self) {
+        let Some(s) = self.split.take() else { return };
+        if !self.close_song() {
+            return;
+        }
+        let made = match library::split(&s.show, &s.path) {
+            Ok(made) => made,
+            Err(e) => {
+                let text = format!("Could not split {}: {e}", s.path.display());
+                return self.say(text, theme::ERROR);
+            }
+        };
+        self.settings.add_all(&made);
+        // Its songs are in the list now; the file itself stays.
+        self.settings.remove(&s.path);
+        self.start.refresh = true;
+        let old = s.path.file_name().unwrap_or_default().to_string_lossy();
+        let text = match made.len() {
+            1 => format!("1 song made from {old}"),
+            n => format!("{n} songs made from {old}"),
+        };
+        self.say(text, theme::OK);
+    }
+
+    // ---------------------------------------------------------- listener
+
+    /// To the listener; it gets the latest edits first.
     pub(crate) fn send(&mut self, m: ToEngine) {
         if self.load_at.is_some() {
-            self.load_engine();
+            self.load_listener();
         }
-        match &self.link {
+        match &self.listener {
             Some(l) => l.send(m),
             None => self.sent.push(m),
         }
     }
 
-    /// How it looks here, for Pulse (see `suite_status`), twice a second.
-    fn tell_pulse(&mut self) {
-        if !crate::suite_status::on()
-            || self
-                .told_pulse
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
-        {
-            return;
-        }
-        self.told_pulse = Some(Instant::now());
-        let live = self.mode == Mode::Show;
-        let mut errors = Vec::new();
-        let mut warnings = Vec::new();
-        if let Some(doc) = &self.doc {
-            if !self.connected() {
-                errors.push("the engine is not running".to_string());
-            }
-            errors.extend(self.status.warnings.iter().cloned());
-            if let Some(e) = &self.status.tc.error {
-                errors.push(format!("timecode: {e}"));
-            }
-            if live && self.status.tc.state == "lost" {
-                warnings.push("timecode lost".to_string());
-            }
-            if !self.status.ndi.problem.is_empty() {
-                errors.push(format!("NDI: {}", self.status.ndi.problem));
-            }
-            crate::suite_status::set(crate::suite_status::State {
-                show: Some(doc.show.name.clone()),
-                live,
-                unsaved: doc.dirty,
-                errors,
-                warnings,
-                files: crate::app_lengths::files(&doc.show, &self.dir()),
-            });
-        } else {
-            crate::suite_status::set(Default::default());
-        }
-    }
-
-    /// The show's folder.
-    pub(crate) fn dir(&self) -> PathBuf {
-        let d = self.doc.as_ref().and_then(|d| d.path.parent());
-        d.map(Path::to_path_buf).unwrap_or_default()
-    }
-
-    fn load_engine(&mut self) {
+    fn load_listener(&mut self) {
         self.load_at = None;
         let Some(d) = &self.doc else { return };
         let dir = self.dir();
@@ -429,9 +390,132 @@ impl App {
         self.send(load);
     }
 
-    /// The engine reads the show again (and the files it uses).
-    pub(crate) fn reload_engine(&mut self) {
+    /// The listener reads the song again (and the files it uses).
+    pub(crate) fn reload_listener(&mut self) {
         self.load_at.get_or_insert_with(Instant::now);
+    }
+
+    /// Where the song is heard now, in song time; none: not listening.
+    pub(crate) fn heard(&self) -> Option<f64> {
+        let id = self.song()?.id;
+        self.preview_seen
+            .filter(|(p, _)| p.song == id)
+            .map(|(p, at)| p.secs + at.elapsed().as_secs_f64())
+    }
+
+    /// Listen to the song from `from` on.
+    pub(crate) fn listen_from(&mut self, from: f64) {
+        let Some(song) = self.song().map(|s| s.id) else {
+            return;
+        };
+        let (click_db, audio_db) = self.preview_db;
+        self.send(ToEngine::Preview {
+            song,
+            from,
+            click_db,
+            audio_db,
+        });
+    }
+
+    /// Listen from the marker, or stop listening.
+    pub(crate) fn listen_key(&mut self) {
+        match self.preview_seen.is_some() {
+            true => self.send(ToEngine::PreviewStop),
+            false => self.listen_from(self.cursor),
+        }
+    }
+
+    /// Put the marker at `t`; what is heard goes on from there.
+    pub(crate) fn seek(&mut self, t: f64) {
+        self.cursor = t.max(0.0);
+        if self.heard().is_some() {
+            self.listen_from(self.cursor);
+        }
+    }
+
+    /// The marker one bar on or back.
+    fn step_bar(&mut self, on: bool) {
+        let at = self.heard().unwrap_or(self.cursor);
+        // While listening it is a little past the bar already.
+        let past = if self.heard().is_some() { 0.4 } else { 0.01 };
+        let dir = self.dir();
+        let Some(song) = self.doc.as_ref().and_then(|d| d.show.songs.first()) else {
+            return;
+        };
+        let song = self.audio_lengths.measured(song, &dir);
+        let beats = &self.edit_time.get(&song).beats;
+        let mut bars = beats.iter().filter(|b| b.beat == 1).map(|b| b.t);
+        let to = match on {
+            true => bars.find(|t| *t > at + 0.01),
+            false => Some(bars.take_while(|t| *t < at - past).last().unwrap_or(0.0)),
+        };
+        if let Some(t) = to {
+            self.seek(t);
+        }
+    }
+
+    /// Space, Esc, T and the arrows, while nothing is typed.
+    fn keys(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let pressed: Vec<Key> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => Some(*key),
+                    _ => None,
+                })
+                .collect()
+        });
+        for k in pressed {
+            match k {
+                Key::Space => self.listen_key(),
+                Key::Escape if self.preview_seen.is_some() => self.send(ToEngine::PreviewStop),
+                Key::T => self.tap_key(),
+                Key::Home => self.seek(0.0),
+                Key::ArrowLeft => self.step_bar(false),
+                Key::ArrowRight => self.step_bar(true),
+                _ => {}
+            }
+        }
+    }
+
+    /// Why nothing can be heard.
+    pub(crate) fn silent(&self) -> Option<String> {
+        let a = &self.status.audio;
+        a.device
+            .is_empty()
+            .then(|| a.error.clone().unwrap_or("no audio device yet".into()))
+    }
+
+    // -------------------------------------------------------------- song
+
+    /// The one song of the open file.
+    pub(crate) fn song(&self) -> Option<&Song> {
+        self.doc.as_ref()?.show.songs.first()
+    }
+
+    /// The song's folder.
+    pub(crate) fn dir(&self) -> PathBuf {
+        let d = self.doc.as_ref().and_then(|d| d.path.parent());
+        d.map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Change something of the file; it can be undone.
+    pub(crate) fn change<R>(&mut self, f: impl FnOnce(&mut Show) -> R) -> Option<R> {
+        let doc = self.doc.as_mut()?;
+        let before = doc.show.clone();
+        let r = f(&mut doc.show);
+        self.edited(before);
+        Some(r)
     }
 
     /// The show was `before` until now.
@@ -439,6 +523,11 @@ impl App {
         let Some(doc) = self.doc.as_mut().filter(|d| d.show != before) else {
             return;
         };
+        if let Some(s) = doc.show.songs.first() {
+            if doc.show.name != s.title {
+                doc.show.name = s.title.clone();
+            }
+        }
         doc.dirty = true;
         doc.changed = Instant::now();
         self.load_at.get_or_insert_with(Instant::now);
@@ -473,30 +562,11 @@ impl App {
         doc.show = show;
         doc.dirty = true;
         doc.changed = Instant::now();
-        if self.edit.is_some_and(|id| doc.show.song(id).is_none()) {
-            self.edit = None;
-        }
         self.undo_at = None;
         self.load_at = Some(Instant::now());
     }
 
-    pub(crate) fn connected(&self) -> bool {
-        match &self.link {
-            Some(l) => matches!(l.state(), EngineState::Running { .. }),
-            None => true,
-        }
-    }
-
-    /// Why nothing can be heard.
-    pub(crate) fn silent(&self) -> Option<String> {
-        if !self.connected() {
-            return Some("the engine is not running".into());
-        }
-        let a = &self.status.audio;
-        a.device
-            .is_empty()
-            .then(|| a.error.clone().unwrap_or("no audio device".into()))
-    }
+    // ---------------------------------------------------------- messages
 
     pub(crate) fn say(&mut self, text: String, color: Color32) {
         if color == theme::ERROR {
@@ -523,35 +593,51 @@ impl App {
             .map(|(t, c, _)| (t.as_str(), *c))
     }
 
+    /// How it looks here, for Pulse (see `suite_status`), twice a second.
+    fn tell_pulse(&mut self) {
+        if !crate::suite_status::on()
+            || self
+                .told_pulse
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
+        self.told_pulse = Some(Instant::now());
+        crate::suite_status::set(match &self.doc {
+            Some(doc) => crate::suite_status::State {
+                show: Some(doc.show.name.clone()),
+                live: false,
+                unsaved: doc.dirty,
+                errors: self.status.warnings.clone(),
+                warnings: Vec::new(),
+                files: crate::app_lengths::files(&doc.show, &self.dir()),
+            },
+            None => Default::default(),
+        });
+    }
+
     // ------------------------------------------------------------- frame
 
     /// Per frame, before drawing.
     pub fn logic(&mut self, ctx: &egui::Context) {
-        if let Some(l) = &self.link {
+        if let Some(l) = &self.listener {
             let (status, at) = l.status_at();
             self.status = status;
-            // Not back to the old value while the engine answers.
-            match &self.ndi_sent {
-                Some((s, t)) if t.elapsed() < Duration::from_millis(500) => {
-                    self.status.ndi.settings = s.clone();
-                }
-                _ => self.ndi_sent = None,
-            }
-            self.clock.observe(self.status.playing.as_ref(), at);
             self.preview_seen = self.status.preview.map(|p| (p, at));
         }
         self.tell_pulse();
+        self.poll_library();
         self.poll_tempo();
         self.take_spoken();
         self.take_made();
-        let editable = self.mode == Mode::Edit;
-        // Not while setting up: Space would start a song.
-        if self.doc.is_some() && self.ask.is_none() && self.setup.is_none() {
+        // A question is open: the keys belong to it.
+        let asking = self.split.is_some() || self.importing.is_some();
+        if self.doc.is_some() && !asking {
             self.keys(ctx);
         }
+        let cmd = egui::Modifiers::COMMAND;
         // A text field undoes its own typing.
-        if editable && ctx.memory(|m| m.focused().is_none()) {
-            let cmd = egui::Modifiers::COMMAND;
+        if self.doc.is_some() && !asking && ctx.memory(|m| m.focused().is_none()) {
             // With Shift first: the plain shortcut takes it too.
             let (redo, undo) = ctx.input_mut(|i| {
                 (
@@ -569,17 +655,15 @@ impl App {
         let dir = self.dir();
         if let Some(d) = &self.doc {
             if self.audio_lengths.update(&d.show, &dir, ctx) {
-                self.lengths.clear();
                 self.load_at.get_or_insert_with(Instant::now);
             }
         }
         if let Some(t) = self.load_at {
             match LOAD_AFTER.checked_sub(t.elapsed()) {
                 Some(d) if !d.is_zero() => ctx.request_repaint_after(d),
-                _ => self.load_engine(),
+                _ => self.load_listener(),
             }
         }
-        let cmd = egui::Modifiers::COMMAND;
         let (save, open, new) = ctx.input_mut(|i| {
             (
                 i.consume_key(cmd, egui::Key::S),
@@ -587,41 +671,16 @@ impl App {
                 i.consume_key(cmd, egui::Key::N),
             )
         });
-        if save && self.save() {
+        if save && self.doc.is_some() && self.save() {
             self.say("Saved".into(), theme::OK);
         }
-        if open && editable {
+        if open && !asking {
             self.ask_open();
         }
-        if new && editable {
-            self.ask_create();
+        if new && !asking {
+            self.new_song();
         }
-        let mut files = crate::open_files::take();
-        files.extend(ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .collect::<Vec<_>>()
-        }));
-        let audio: Vec<PathBuf> = files
-            .iter()
-            .filter(|p| crate::app_stems::is_audio(p))
-            .cloned()
-            .collect();
-        if !audio.is_empty() && editable && self.mode == Mode::Edit {
-            self.add_stems(audio);
-        }
-        let wanted = files
-            .into_iter()
-            .find(|p| p.extension().is_some_and(|e| e == file::EXTENSION));
-        if let Some(p) = wanted {
-            if editable {
-                self.open(&p);
-            } else {
-                self.say("Show mode: no other show is opened".into(), theme::WARN);
-            }
-        }
+        self.take_files(ctx);
         if self
             .doc
             .as_ref()
@@ -635,38 +694,63 @@ impl App {
         if self.notice().is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        if let Some(l) = &self.link {
-            l.set_open(
-                self.doc.as_ref().map(|d| d.path.clone()),
-                self.mode == Mode::Show,
-            );
-            if l.state() == EngineState::Busy {
-                // Another window is open already; this one must not edit too.
-                self.closing = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if self.mode == Mode::Show || self.status.playing.is_some() {
-                self.ask = Some(Ask::Quit);
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            } else if self.save() {
-                self.closing = true;
-            } else {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            match self.save() {
+                true => self.closing = true,
+                false => ctx.send_viewport_cmd(ViewportCommand::CancelClose),
             }
         }
     }
 
-    /// The window is ending. Without a confirmed quit the engine keeps
-    /// running in show mode, and brings the window back.
-    pub fn on_exit(&mut self) {
-        self.save();
-        if let Some(l) = &self.link {
-            if self.closing || (self.mode == Mode::Edit && self.status.playing.is_none()) {
-                l.quit();
+    /// Files dropped on the window or opened from the desktop.
+    fn take_files(&mut self, ctx: &egui::Context) {
+        let mut files = crate::open_files::take();
+        files.extend(ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect::<Vec<_>>()
+        }));
+        if files.is_empty() {
+            return;
+        }
+        let (songs, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(file::EXTENSION))
+        });
+        let audio: Vec<PathBuf> = other
+            .into_iter()
+            .filter(|p| crate::app_stems::is_audio(p))
+            .collect();
+        if !audio.is_empty() {
+            match self.doc.is_some() {
+                true => self.add_stems(audio),
+                false => self.songs_from_audio(audio),
             }
         }
+        match songs.as_slice() {
+            [] => {}
+            [one] => self.open(one),
+            all => {
+                let all: Vec<PathBuf> = all
+                    .iter()
+                    .map(|p| std::path::absolute(p).unwrap_or(p.clone()))
+                    .collect();
+                self.settings.add_all(&all);
+                self.start.refresh = true;
+                self.say(format!("{} songs are in the list", all.len()), theme::OK);
+            }
+        }
+    }
+
+    /// The window is ending.
+    pub fn on_exit(&mut self) {
+        self.save();
+        self.keep_defaults();
+        self.stop_detect();
+        // Stops the sound.
+        self.listener = None;
     }
 
     pub fn ui_root(&mut self, ui: &mut egui::Ui) {
@@ -675,9 +759,7 @@ impl App {
                 .fill(theme::PANEL)
                 .inner_margin(egui::Margin::symmetric(12, y))
         };
-        let setup = self.setup.filter(|_| self.doc.is_some());
-        let main = self.doc.is_some() && setup.is_none();
-        if main {
+        if self.doc.is_some() {
             egui::Panel::top("top_bar")
                 .frame(bar(8))
                 .show(ui, |ui| self.top_bar(ui));
@@ -685,125 +767,62 @@ impl App {
         egui::Panel::bottom("status_bar")
             .frame(bar(5))
             .show(ui, |ui| self.status_bar(ui));
-        let editing = self.mode == Mode::Edit;
-        if main {
+        // The bar above may have closed the song.
+        let open = self.doc.is_some();
+        if open {
             egui::Panel::bottom("transport")
                 .frame(bar(8))
                 .show(ui, |ui| self.transport(ui));
-            egui::Panel::left("setlist")
-                .frame(bar(10))
-                .resizable(false)
-                .exact_size(300.0)
-                .show(ui, |ui| match editing {
-                    true => self.setlist_edit(ui),
-                    false => self.setlist_show(ui),
-                });
         }
-        // Start screen and setup fill the window with their banner.
-        let margin = match main {
+        // The start window fills all of it with its banner.
+        let margin = match open {
             true => egui::Margin::symmetric(18, 14),
             false => egui::Margin::ZERO,
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(margin))
-            .show(ui, |ui| {
-                if let Some(step) = setup {
-                    self.setup_page(ui, step);
-                } else if self.doc.is_none() {
-                    self.start_page(ui);
-                } else if editing {
-                    self.edit_page(ui);
-                } else {
-                    self.show_page(ui);
-                }
+            .show(ui, |ui| match open {
+                true => self.edit_page(ui),
+                false => self.start_page(ui),
             });
-        if editing && setup.is_none() {
-            self.audio_window(ui.ctx());
-            self.sync_window(ui.ctx());
-            self.screen_settings(ui.ctx());
-            self.about_window(ui.ctx());
-            self.files_window(ui.ctx());
-            self.export_window(ui.ctx());
-        }
-        // Also during the setup: a Blueprint file with several setlists asks which.
-        self.import_window(ui.ctx());
-        self.screen_window(ui.ctx());
-        self.ask_window(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.audio_window(&ctx);
+        self.about_window(&ctx);
+        self.files_window(&ctx);
+        self.export_window(&ctx);
+        self.import_window(&ctx);
+        self.split_window(&ctx);
         if let Some((text, color)) = self.notice().filter(|_| self.doc.is_some()) {
-            // It hides neither the timecode nor the buttons of the setup.
-            let place = match main {
-                true => (egui::Align2::RIGHT_BOTTOM, -96.0),
-                false => (egui::Align2::RIGHT_TOP, 16.0),
-            };
-            crate::look::toast(ui.ctx(), text, color, place);
+            // Above the bars at the bottom.
+            let place = (egui::Align2::RIGHT_BOTTOM, -96.0);
+            crate::look::toast(&ctx, text, color, place);
         }
-        if editing {
-            crate::look::focus_ring(ui.ctx());
-        }
+        crate::look::focus_ring(&ctx);
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let editable = self.mode == Mode::Edit;
-        let narrow = ui.available_width() < 1040.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if !(narrow && editable) {
-                let (m, _) = ui.allocate_exact_size(egui::Vec2::splat(H), egui::Sense::hover());
-                crate::app_start::maestro_mark(ui.painter(), m);
-            }
-            let file = ui.add_enabled(editable, button(Icon::File, "File").quiet());
-            egui::Popup::menu(&file).show(|ui| self.file_menu(ui));
-            ui.add_space(6.0);
-            for (m, icon, label, hint) in [
-                (Mode::Edit, Icon::Edit, "Edit", "Prepare the show"),
-                (
-                    Mode::Show,
-                    Icon::Screen,
-                    "Show",
-                    "During the show: nothing can be changed",
-                ),
-            ] {
-                let on = self.mode == m;
-                let b = button(icon, label).selected(on);
-                if ui.add(b).on_hover_text(hint).clicked() && !on {
-                    match m {
-                        // Never lock a show whose last edits are not on disk.
-                        Mode::Show if self.save() => {
-                            if self.preview_seen.is_some() {
-                                self.send(ToEngine::PreviewStop);
-                            }
-                            // Nothing changes the show from here on.
-                            self.stop_detect();
-                            self.export = None;
-                            self.mode = Mode::Show;
-                            self.audio = None;
-                            self.sync = None;
-                            self.screen_open = false;
-                            self.files = None;
-                            self.seen_selected = None;
-                        }
-                        Mode::Show => {}
-                        Mode::Edit => self.ask = Some(Ask::Edit),
-                    }
-                }
-            }
+            let mut close = ui
+                .add(button(Icon::List, "Songs"))
+                .on_hover_text("Back to the list of songs; this one is saved")
+                .clicked();
+            let file = ui.add(button(Icon::File, "File").quiet());
+            egui::Popup::menu(&file).show(|ui| close |= self.file_menu(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if editable {
-                    self.tools(ui, narrow);
-                } else {
-                    ui.label(crate::ui_kit::meta("Nothing can be changed here"));
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
-                    crate::ui_buttons::paint(ui.painter(), r, Icon::Lock, theme::BRAND);
-                }
+                self.tools(ui);
                 let room = ui.available_width() - 20.0;
-                if let Some(d) = self.doc.as_ref().filter(|_| room > 90.0) {
+                if let Some(s) = self.song().filter(|_| room > 90.0) {
+                    let title = match s.title.trim() {
+                        "" => "Untitled song",
+                        t => t,
+                    };
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&d.show.name)
-                                    .size(crate::ui_kit::ts::TITLE)
+                                RichText::new(title)
+                                    .size(ts::TITLE)
                                     .color(crate::ui_kit::c::TEXT_STRONG),
                             )
                             .truncate(),
@@ -811,36 +830,25 @@ impl App {
                     });
                 }
             });
+            if close {
+                self.close_song();
+            }
         });
     }
 
     /// The windows of the editor, from right to left.
-    fn tools(&mut self, ui: &mut egui::Ui, narrow: bool) {
-        let tool = |icon, text: &str, on: bool| {
-            let b = button(icon, text).quiet().selected(on);
-            if narrow {
-                b.small()
-            } else {
-                b
-            }
-        };
+    fn tools(&mut self, ui: &mut egui::Ui) {
         if ui
-            .add(tool(Icon::Clock, "Timecode", self.sync.is_some()))
-            .on_hover_text("Where the timecode for the conductor screens comes from")
+            .add(button(Icon::Export, "Export").primary())
+            .on_hover_text("Click, cues and audio as MP3 or WAV files")
             .clicked()
         {
-            self.toggle_sync();
+            self.toggle_export();
         }
-        if ui
-            .add(tool(Icon::Screen, "Screen", self.screen_open))
-            .on_hover_text("The monitor and the NDI source of the conductor screen")
-            .clicked()
-        {
-            self.toggle_screen();
-        }
+        let tool = |icon, text: &str, on: bool| button(icon, text).quiet().selected(on);
         if ui
             .add(tool(Icon::Settings, "Preview output", self.audio.is_some()))
-            .on_hover_text("Where listening in the editor is heard")
+            .on_hover_text("Where listening is heard")
             .clicked()
         {
             self.audio = match self.audio {
@@ -855,16 +863,10 @@ impl App {
         {
             self.toggle_files();
         }
-        if ui
-            .add(tool(Icon::Export, "Export", self.export.is_some()))
-            .on_hover_text("Click tracks, cues and stems as audio files")
-            .clicked()
-        {
-            self.toggle_export();
-        }
     }
 
-    fn file_menu(&mut self, ui: &mut egui::Ui) {
+    /// True: the song is to be closed.
+    fn file_menu(&mut self, ui: &mut egui::Ui) -> bool {
         ui.set_min_width(200.0);
         let item = |ui: &mut egui::Ui, t: &str, k: &str| {
             let hit = ui.add(egui::Button::new(t).shortcut_text(k)).clicked();
@@ -873,8 +875,8 @@ impl App {
             }
             hit
         };
-        if item(ui, "New show…", "Cmd/Ctrl+N") {
-            self.ask_create();
+        if item(ui, "New song…", "Cmd/Ctrl+N") {
+            self.new_song();
         }
         if item(ui, "Open…", "Cmd/Ctrl+O") {
             self.ask_open();
@@ -894,35 +896,91 @@ impl App {
             self.redo();
         }
         ui.separator();
-        if item(ui, "Close show", "") {
-            self.close_show();
-        }
+        let close = item(ui, "Close song", "");
         ui.separator();
         if item(ui, "About Maestro", "") {
             self.about_open = true;
         }
+        close
+    }
+
+    /// Listening: start and stop, where it is, how loud.
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        let heard = self.heard();
+        if heard.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(40));
+        }
+        let at = heard.unwrap_or(self.cursor);
+        let dir = self.dir();
+        let Some(song) = self.doc.as_ref().and_then(|d| d.show.songs.first()) else {
+            return;
+        };
+        let song = self.audio_lengths.measured(song, &dir);
+        let time = self.edit_time.get(&song);
+        let beat = time.beat_at(at).copied();
+        let place = match beat {
+            Some(b) if b.bar < 1 => format!("count-in  {}", b.beat),
+            Some(b) => format!("bar {}  beat {}", b.bar, b.beat),
+            None => "before bar 1".into(),
+        };
+        let bpm = beat.map_or(String::new(), |b| format!("{:.1} BPM", b.bpm));
+        let length = match time.end < mae_core::tempo::OPEN_END {
+            true => format!(" / {}", crate::app_edit::mmss(time.end)),
+            false => String::new(),
+        };
+        let clock = format!("{}{length}", crate::app_edit::mmss(at));
+        ui.horizontal(|ui| {
+            // On what the listener says, not on the song: it can always be stopped.
+            let (icon, text) = match self.preview_seen.is_some() {
+                true => (Icon::Stop, "Stop"),
+                false => (Icon::Play, "Listen"),
+            };
+            if ui
+                .add(button(icon, text).primary().min_width(104.0))
+                .on_hover_text("The song with click and cues, from the marker (Space)")
+                .clicked()
+            {
+                self.listen_key();
+            }
+            if ui
+                .add(icon_only(Icon::Previous, "Back to the start").quiet())
+                .clicked()
+            {
+                self.seek(0.0);
+            }
+            ui.add_space(sp::S);
+            ui.label(
+                RichText::new(place)
+                    .size(ts::TITLE)
+                    .color(crate::ui_kit::c::TEXT_STRONG),
+            );
+            ui.add_space(sp::S);
+            ui.label(RichText::new(clock).color(theme::TEXT));
+            ui.add_space(sp::S);
+            ui.label(RichText::new(bpm).color(theme::MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Narrow windows: shorter sliders, nothing falls off the edge.
+                ui.spacing_mut().slider_width =
+                    ((ui.available_width() - 270.0) / 2.0).clamp(40.0, 130.0);
+                let mut set = false;
+                let (click, audio) = &mut self.preview_db;
+                for (name, db) in [("Audio", audio), ("Click", click)] {
+                    let r = ui.add(Slider::new(db, -40.0..=6.0).suffix(" dB"));
+                    ui.label(RichText::new(name).color(theme::MUTED))
+                        .on_hover_text("Only for listening here; the export has levels of its own");
+                    // Heard once it is let go: each change starts the song
+                    // again from where it is.
+                    set |= r.drag_stopped() || (r.changed() && !r.dragged());
+                }
+                if let Some(now) = self.heard().filter(|_| set) {
+                    self.listen_from(now);
+                }
+            });
+        });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if let Some(l) = &self.link {
-                let (text, color) = match l.state() {
-                    EngineState::Running { .. } => ("Engine running", crate::ui_kit::Status::Ok),
-                    EngineState::Starting => ("Engine starting", crate::ui_kit::Status::Warn),
-                    EngineState::Silent => ("Engine not responding", crate::ui_kit::Status::Error),
-                    EngineState::Busy => ("Maestro is already open", crate::ui_kit::Status::Warn),
-                };
-                crate::look::state(ui, color.color(), text);
-                let n = l.restarts();
-                if n > 0 {
-                    ui.label(
-                        RichText::new(format!("restarted {n}×"))
-                            .small()
-                            .color(theme::WARN),
-                    );
-                }
-                ui.separator();
-            }
             let (text, color) = match self.silent() {
                 Some(e) => (format!("Preview output: {e}"), theme::WARN),
                 None => {
@@ -931,18 +989,11 @@ impl App {
                 }
             };
             crate::look::state(ui, color, &text);
-            for (text, color) in [self.screen_line(), self.ndi_line(), self.tc_line()]
-                .into_iter()
-                .flatten()
-            {
-                ui.separator();
-                crate::look::state(ui, color, &text);
-            }
             let w = &self.status.warnings;
-            if !w.is_empty() {
+            if let Some(first) = w.first() {
                 ui.separator();
                 let t = match w.len() {
-                    1 => w[0].clone(),
+                    1 => first.clone(),
                     n => format!("{n} warnings"),
                 };
                 crate::look::state(ui, theme::WARN, &t).on_hover_text(w.join("\n"));
@@ -950,39 +1001,44 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(d) = &self.doc {
                     let t = if d.dirty { "Not saved yet" } else { "Saved" };
-                    ui.label(RichText::new(t).small().color(theme::MUTED));
+                    ui.label(crate::ui_kit::meta(t))
+                        .on_hover_text(d.path.display().to_string());
                 }
             });
         });
     }
 
-    fn ask_window(&mut self, ctx: &egui::Context) {
-        let Some(ask) = self.ask else { return };
-        let (icon, text, yes) = match ask {
-            Ask::Edit => (Icon::Unlock, "Leave show mode?", "Leave show mode"),
-            Ask::Quit => (Icon::Power, "Quit Maestro?", "Quit Maestro"),
+    /// "This file holds 12 songs": split it or leave it.
+    fn split_window(&mut self, ctx: &egui::Context) {
+        let Some(s) = &self.split else { return };
+        let (head, text) = match s.songs {
+            1 => (
+                "This file holds a song and texts.".to_string(),
+                "Maestro now keeps one file per song, without texts for a conductor screen: a new \
+                 file is made next to it, the old file stays as it is."
+                    .to_string(),
+            ),
+            n => (
+                format!("This file holds {n} songs."),
+                format!(
+                    "Maestro now keeps one file per song: {n} new files are made next to it, the \
+                     old file stays as it is."
+                ),
+            ),
         };
         let mut answer = None;
-        let r = crate::look::modal(ctx, "ask").show(ctx, |ui| {
-            ui.set_width(380.0);
-            crate::look::modal_head(ui, icon, text);
-            if ask == Ask::Edit {
-                ui.label("From then on the show can be changed again.");
-            }
-            if ask == Ask::Quit {
-                ui.label("The conductor screens go black and stop following the timecode.");
-            }
-            ui.add_space(10.0);
+        let r = crate::look::modal(ctx, "split").show(ctx, |ui| {
+            ui.set_width(440.0);
+            crate::look::modal_head(ui, Icon::List, &head);
+            ui.label(text);
+            ui.label(crate::ui_kit::meta(s.path.display().to_string()));
+            ui.add_space(sp::M);
             ui.horizontal(|ui| {
-                let (keep, stay) = match self.mode {
-                    Mode::Show => (Icon::Lock, "Stay in show mode"),
-                    Mode::Edit => (Icon::Close, "Cancel"),
-                };
-                if ui.add(button(keep, stay)).clicked() {
-                    answer = Some(false);
-                }
-                if ui.add(button(icon, yes).danger()).clicked() {
+                if ui.add(button(Icon::Check, "Split").primary()).clicked() {
                     answer = Some(true);
+                }
+                if ui.add(button(Icon::Close, "Cancel")).clicked() {
+                    answer = Some(false);
                 }
             });
         });
@@ -990,14 +1046,16 @@ impl App {
             answer = Some(false);
         }
         match answer {
-            None => return,
-            Some(false) => {}
-            Some(true) if ask == Ask::Edit => self.mode = Mode::Edit,
-            Some(true) => {
-                self.closing = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
+            None => {}
+            Some(true) => self.split_now(),
+            Some(false) => self.split = None,
         }
-        self.ask = None;
     }
+}
+
+/// A file's name without its ending.
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
 }

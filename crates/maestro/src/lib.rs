@@ -1,5 +1,5 @@
-//! Maestro's window. Everything that must not stop runs in the engine
-//! (`mae-engine`), a process of its own.
+//! Maestro's window. One process: listening runs in threads of it
+//! (`mae_audio::listen`), and nothing the window does waits for them.
 
 pub mod app;
 pub mod app_about;
@@ -8,29 +8,26 @@ mod app_export;
 mod app_files;
 pub mod app_import;
 mod app_lengths;
-pub mod app_screen;
-pub mod app_setup;
-mod app_show;
 pub mod app_start;
 mod app_stems;
-mod app_sync;
 mod app_tempo;
 mod app_timeline;
+pub mod log;
 mod look;
-pub mod ndi;
 mod open_files;
-mod platform;
 mod say;
 pub mod settings;
+mod song_time;
 pub mod suite_status;
 pub mod theme;
 pub mod ui_buttons;
 pub mod ui_kit;
 
-pub use app::{App, Mode};
+pub use app::App;
 
-use mae_engine::link::Link;
-use std::path::PathBuf;
+use mae_audio::listen::Listener;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
 
 fn icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
@@ -53,8 +50,7 @@ impl eframe::App for Window {
         self.0.logic(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.0.displays(frame);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.ui_root(ui);
         self.1.track(ui.ctx());
         ui_kit::focus_ring(ui.ctx());
@@ -66,18 +62,56 @@ impl eframe::App for Window {
     }
 }
 
-fn link(ctx: &egui::Context) -> Option<Link> {
+/// The thread that plays songs. Without it everything but listening works.
+fn listener(ctx: &egui::Context) -> Option<Listener> {
     let ctx = ctx.clone();
-    let program = std::env::current_exe().ok()?;
-    Link::start(mae_core::paths::config_dir()?, program, move || {
-        ctx.request_repaint();
-    })
-    .map_err(|e| tracing::error!("engine link: {e}"))
-    .ok()
+    Listener::start(mae_core::paths::config_dir(), move || ctx.request_repaint())
+        .map_err(|e| tracing::error!("listening: {e}"))
+        .ok()
+}
+
+/// Whether this is the only window; the lock holds as long as the file is
+/// kept, however the program ends.
+enum Single {
+    Yes(Option<File>),
+    No,
+}
+
+fn single(config: &Path) -> Single {
+    let open = || {
+        std::fs::create_dir_all(config)?;
+        File::create(config.join("window.lock"))
+    };
+    // A folder that cannot be written to is no reason not to start.
+    let file = match open() {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!("window.lock: {e}");
+            return Single::Yes(None);
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Single::Yes(Some(file)),
+        Err(TryLockError::WouldBlock) => Single::No,
+        Err(TryLockError::Error(e)) => {
+            tracing::warn!("window.lock: {e}");
+            Single::Yes(None)
+        }
+    }
 }
 
 /// Open the window and run until it is closed. Main thread only.
-pub fn run(open: Option<PathBuf>, show_mode: bool) -> eframe::Result {
+pub fn run(open: Option<PathBuf>) -> eframe::Result {
+    // Two windows would write over each other's list and songs.
+    let single = mae_core::paths::config_dir().map_or(Single::Yes(None), |d| single(&d));
+    let Single::Yes(_lock) = single else {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title("Maestro")
+            .set_description("Maestro is already open.")
+            .show();
+        return Ok(());
+    };
     // Early, so a document that launched the app is caught (macOS).
     open_files::install();
     let viewport = egui::ViewportBuilder::default()
@@ -105,9 +139,30 @@ pub fn run(open: Option<PathBuf>, show_mode: bool) -> eframe::Result {
         Box::new(move |cc| {
             open_files::install();
             open_files::set_repaint_context(&cc.egui_ctx);
-            let mut app = App::new(&cc.egui_ctx, open, show_mode);
-            app.link = link(&cc.egui_ctx);
+            let mut app = App::new(&cc.egui_ctx, open);
+            app.listener = listener(&cc.egui_ctx);
             Ok(Box::new(Window(app, window)))
         }),
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_window_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("new");
+        let first = single(&config);
+        assert!(matches!(first, Single::Yes(Some(_))));
+        assert!(matches!(single(&config), Single::No));
+        drop(first);
+        assert!(matches!(single(&config), Single::Yes(Some(_))));
+        // Where nothing can be written it starts all the same.
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(matches!(single(&file), Single::Yes(None)));
+    }
 }

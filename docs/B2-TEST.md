@@ -1,5 +1,8 @@
 # b2 – Handys messen
 
+> **Überholt.** Der Click auf Handys und *Sync Check* sind mit 1.0.0 entfallen. Diese Seite bleibt nur als
+> Geschichte stehen; im heutigen Maestro geht nichts davon.
+
 Ziel: wissen, ob Bluetooth über die Webseite gut genug ist (Ziel: 95 % innerhalb ±20 ms, Kabel ±5 ms).
 
 ## Aufbau (UMC1820)

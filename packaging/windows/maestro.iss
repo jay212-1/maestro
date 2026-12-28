@@ -40,7 +40,7 @@ Name: "{autodesktop}\Maestro"; Filename: "{app}\maestro.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.maestro"; ValueType: string; ValueData: "Maestro.Show"; Flags: uninsdeletevalue
-Root: HKA; Subkey: "Software\Classes\Maestro.Show"; ValueType: string; ValueData: "Maestro show"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Maestro.Show"; ValueType: string; ValueData: "Maestro song"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Maestro.Show\DefaultIcon"; ValueType: string; ValueData: "{app}\maestro.exe,0"
 Root: HKA; Subkey: "Software\Classes\Maestro.Show\shell\open\command"; ValueType: string; ValueData: """{app}\maestro.exe"" ""%1"""
 

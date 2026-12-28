@@ -1,6 +1,6 @@
 [package]
 name = "mae-audio"
-description = "Maestro's click and announcements: score, real-time renderer, output"
+description = "Maestro's sound: click and announcements, audio files, export, listening"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 mae-core.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 rtrb = "0.3"
 hound = "3.5"
@@ -17,6 +18,7 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "a
 mp3lame-encoder = "0.3.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
 [lints]

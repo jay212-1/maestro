@@ -1,6 +1,5 @@
-//! The song at a glance: tempo, bars, the audio, cues with their streamers
-//! and announcements, on one strip over time, to be zoomed into. Also the
-//! short line the setlist shows for each song.
+//! The song at a glance: tempo, bars, the audio, cues and announcements, on
+//! one strip over time, to be zoomed into. Also its tempo in a few words.
 
 use crate::app_edit::mmss;
 use crate::app_stems::{StemWave, PER_SEC};
@@ -42,26 +41,6 @@ pub(crate) fn tempo_line(song: &Song) -> String {
         false => format!("{}-{} BPM", bpm(lo), bpm(hi)),
     };
     format!("{tempo}  {}", sigs.join(", "))
-}
-
-/// What the setlist shows under a song's title, and its length.
-pub(crate) fn setlist_line(
-    song: &Song,
-    length: f64,
-    rate: mae_core::show::FrameRate,
-) -> (String, String) {
-    if song.is_text() {
-        return ("Text on the conductor screen".into(), String::new());
-    }
-    let len = match song.bars {
-        0 if length >= mae_core::tempo::OPEN_END => "open end".to_string(),
-        _ => mmss(length),
-    };
-    let start = song
-        .tc_start
-        .map_or("no TC".to_string(), |t| format!("TC {}", t.format(rate)));
-    // The start first: it must never be cut off.
-    (format!("{start}  ·  {}", tempo_line(song)), len)
 }
 
 /// Which part of the song the strip shows.
@@ -583,14 +562,7 @@ pub(crate) fn strip(
     }
     tempo_lane(&p, l.tempo, s, song, time, end);
 
-    // Cues with their streamers, and announcements.
-    let streamer_y = l.say.top() - 14.0;
-    let beat_before = |t: f64, n: u32| {
-        let i = time.beats.partition_point(|b| b.t < t - 1e-9);
-        i.checked_sub(n as usize)
-            .and_then(|i| time.beats.get(i))
-            .map_or(0.0, |b| b.t)
-    };
+    // Cues and announcements.
     let mut rows_end = [f32::MIN; 2];
     let mut hit: Vec<(f32, usize)> = Vec::new();
     for cue_at in time.cues.iter().filter(|q| q.t <= end) {
@@ -602,20 +574,6 @@ pub(crate) fn strip(
             true => c::TEXT_STRONG,
             false => crate::app_edit::color(&cue.color),
         };
-        if cue.streamer {
-            // It grows into the cue, as on the screen.
-            let from = s.x(beat_before(cue_at.t, cue.streamer_beats));
-            let sc = mix(c::BG0, mae_view::color(&cue.streamer_color), 0.8);
-            p.add(Shape::convex_polygon(
-                vec![
-                    pos2(from, streamer_y + 10.0),
-                    pos2(cx, streamer_y),
-                    pos2(cx, streamer_y + 10.0),
-                ],
-                sc,
-                Stroke::NONE,
-            ));
-        }
         if !cue.audio.is_empty() {
             let a = s.x(cue_at.say);
             let r = Rect::from_min_max(pos2(a, l.say.top()), pos2(cx.max(a + 3.0), l.say.bottom()));
@@ -773,9 +731,6 @@ pub(crate) fn strip(
             if !cue.text.is_empty() {
                 ui.label(&cue.text);
             }
-            if cue.streamer {
-                ui.label(format!("Streamer {} beats before", cue.streamer_beats));
-            }
             if !cue.audio.is_empty() {
                 ui.label(format!("Announcement {} beats before", cue.lead_beats));
             }
@@ -821,11 +776,8 @@ mod tests {
     use mae_core::show::Tempo;
 
     #[test]
-    fn lines_say_tempo_length_and_start() {
-        let mut s = Song {
-            bars: 16,
-            ..Song::default()
-        };
+    fn the_tempo_in_words() {
+        let mut s = Song::default();
         assert_eq!(tempo_line(&s), "120 BPM  4/4");
         s.tempo.push(Tempo {
             bar: 9,
@@ -835,16 +787,6 @@ mod tests {
             ramp: false,
         });
         assert_eq!(tempo_line(&s), "120-132.5 BPM  4/4, 6/8");
-        let rate = mae_core::show::FrameRate::default();
-        let (line, len) = setlist_line(&s, 33.0, rate);
-        assert!(line.starts_with("no TC  ·  120") && len == "0:33");
-        s.bars = 0;
-        assert!(setlist_line(&s, 1800.5, rate).1.contains("open end"));
-        assert_eq!(
-            setlist_line(&s, 33.0, rate).1,
-            "0:33",
-            "ends with its audio"
-        );
         assert_eq!(label_step(40.0), 1);
         assert_eq!(label_step(5.0), 8);
         assert_eq!(time_step(1.0), 60.0);

@@ -1,5 +1,5 @@
-//! How long the songs' audio is: a song without a number of bars ends with
-//! it on the timecode. The files are measured beside the window, again when
+//! How long the song's audio is: a song without a number of bars ends with
+//! it. The files are measured beside the window, again when
 //! they changed (a new mix, a disk that is back).
 
 use crate::app_stems::resolve;
@@ -29,7 +29,7 @@ fn stamp(path: &Path) -> Stamp {
     Some((m.modified().ok()?, m.len()))
 }
 
-/// The audio files that decide where songs end.
+/// The audio files that decide where the song ends.
 fn needed(show: &Show, dir: &Path) -> Vec<PathBuf> {
     show.songs
         .iter()
@@ -109,7 +109,7 @@ impl Lengths {
     }
 }
 
-/// The files the show plays, for Pulse: missing ones are reported there.
+/// The audio files of the song, for Pulse: missing ones are reported there.
 pub(crate) fn files(show: &Show, dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = show
         .songs

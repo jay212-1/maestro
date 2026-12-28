@@ -2,11 +2,10 @@
 //! (`<name>.showtime.json`, written by Blueprint; format in Blueprint's
 //! `docs/blueprint/exchange-format.md`).
 //!
-//! A song already in the show (same title) keeps everything it has here:
-//! tempo map, cues, notes. New songs get title, tempo, length and notes.
-//! Breaks, announcements, changeovers and encores become text entries.
+//! Each song of a setlist becomes a new song with title, tempo, length and
+//! notes. Breaks, announcements, changeovers and encores are left out.
 
-use crate::show::{Id, Kind, Show, Song, Tempo, BPM};
+use crate::show::{Song, Tempo, BPM};
 use serde::Deserialize;
 
 pub const FORMAT: &str = "showtime-exchange";
@@ -65,83 +64,21 @@ pub fn read(json: &str) -> Result<Exchange, String> {
     Ok(x)
 }
 
-/// The show after the import, and what of the old setlist is not in it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Import {
-    pub show: Show,
-    /// Entries of the show that the setlist does not have (in their order).
-    pub missing: Vec<Id>,
-}
-
 fn same(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-fn label(kind: &str) -> String {
-    let mut c = kind.trim().chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => "Text".into(),
-    }
-}
-
-/// The setlist `n` of `x` as the show's setlist. Nothing is removed yet:
-/// [`Import::finish`] decides about [`Import::missing`].
-pub fn import(show: &Show, x: &Exchange, n: usize) -> Import {
-    let mut out = show.clone();
-    out.songs.clear();
-    let mut left: Vec<Song> = show.songs.clone();
-    let mut next = show.next_id();
-    let Some(list) = x.setlists.get(n) else {
-        return Import {
-            missing: Vec::new(),
-            show: show.clone(),
-        };
-    };
-    for e in &list.entries {
-        let text = e.kind.trim().to_lowercase() != "song";
-        let words = match e.title.trim() {
-            "" => label(&e.kind),
-            t => t.to_string(),
-        };
-        let found = left.iter().position(|s| match text {
-            false => !s.is_text() && same(&s.title, &e.title),
-            true => s.is_text() && same(&s.text, &words) && same(&s.title, &label(&e.kind)),
-        });
-        if let Some(i) = found {
-            out.songs.push(left.remove(i));
-            continue;
+/// The songs of setlist `setlist` of `x`, in order, each of them once. Breaks,
+/// announcements and the like are left out.
+pub fn songs(x: &Exchange, setlist: usize) -> Vec<Song> {
+    let mut out: Vec<Song> = Vec::new();
+    for e in x.setlists.get(setlist).iter().flat_map(|l| &l.entries) {
+        let song = e.kind.trim().eq_ignore_ascii_case("song");
+        if song && !out.iter().any(|s| same(&s.title, &e.title)) {
+            out.push(new_song(x, e));
         }
-        // The same song a second time: a copy of the one already taken.
-        let again = (!text)
-            .then(|| {
-                out.songs
-                    .iter()
-                    .find(|s| !s.is_text() && same(&s.title, &e.title))
-            })
-            .flatten();
-        let mut song = match (again, text) {
-            // Its place on the timecode and its number stay with the first.
-            (Some(s), _) => Song {
-                tc_start: None,
-                number: String::new(),
-                ..s.clone()
-            },
-            (None, false) => new_song(x, e),
-            (None, true) => Song {
-                title: label(&e.kind),
-                kind: Kind::Text,
-                text: words.clone(),
-                ..Song::default()
-            },
-        };
-        song.id = next;
-        next += 1;
-        out.songs.push(song);
     }
-    let missing = left.iter().map(|s| s.id).collect();
-    out.songs.extend(left);
-    Import { show: out, missing }
+    out
 }
 
 fn new_song(x: &Exchange, e: &ExEntry) -> Song {
@@ -166,6 +103,7 @@ fn new_song(x: &Exchange, e: &ExEntry) -> Song {
         .collect::<Vec<_>>()
         .join("\n");
     Song {
+        id: 1,
         title: e.title.trim().to_string(),
         bars,
         notes,
@@ -177,21 +115,10 @@ fn new_song(x: &Exchange, e: &ExEntry) -> Song {
     }
 }
 
-impl Import {
-    /// `keep`: the missing entries stay, after the setlist; else they go.
-    pub fn finish(mut self, keep: bool) -> Show {
-        if !keep {
-            self.show.songs.retain(|s| !self.missing.contains(&s.id));
-        }
-        self.show
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::show::Cue;
 
     const FILE: &str = r#"{
       "format": "showtime-exchange", "version": 1, "inputs": [{"channel": 1}],
@@ -209,63 +136,19 @@ mod tests {
     }"#;
 
     #[test]
-    fn a_new_show_gets_songs_and_texts() {
+    fn a_setlist_gives_each_song_once() {
         let x = read(FILE).unwrap();
-        let i = import(&Show::default(), &x, 0);
-        assert!(i.missing.is_empty());
-        let s = &i.show.songs;
-        let t: Vec<_> = s
-            .iter()
-            .map(|s| (s.is_text(), s.title.as_str(), s.text.as_str()))
-            .collect();
-        assert_eq!(
-            t,
-            [
-                (false, "Opening", ""),
-                (true, "Announcement", "Thank you!"),
-                (false, "ballad", ""),
-                (true, "Break", "Break"),
-                (false, "Opening", ""),
-            ]
-        );
+        let s = songs(&x, 0);
+        let titles: Vec<_> = s.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Opening", "ballad"]);
+        assert!(s.iter().all(|s| s.id == 1 && !s.is_text()));
         // 180 s at 128 BPM in 4/4: 96 bars.
         assert_eq!(
             (s[0].bars, s[0].tempo[0].bpm, s[0].notes.as_str()),
             (96, 128.0, "Capo 2")
         );
-        assert_eq!((s[2].bars, s[2].tempo[0].bpm), (0, 120.0));
-        let ids: std::collections::HashSet<_> = s.iter().map(|s| s.id).collect();
-        assert_eq!(ids.len(), 5);
-    }
-
-    #[test]
-    fn again_keeps_tempo_maps_and_asks_about_the_rest() {
-        let x = read(FILE).unwrap();
-        let mut show = import(&Show::default(), &x, 0).finish(true);
-        // Edited in Maestro since.
-        show.songs[0].tempo[0].bpm = 131.0;
-        show.songs[0].cues.push(Cue::default());
-        let extra = Song {
-            id: 99,
-            title: "Not in Blueprint".into(),
-            ..Song::default()
-        };
-        show.songs.insert(1, extra);
-        let i = import(&show, &x, 0);
-        assert_eq!(i.missing, [99]);
-        let s = &i.show.songs;
-        assert_eq!((s[0].tempo[0].bpm, s[0].cues.len()), (131.0, 1));
-        assert_eq!(s.last().unwrap().id, 99);
-        let ids: Vec<_> = show
-            .songs
-            .iter()
-            .filter(|s| s.id != 99)
-            .map(|s| s.id)
-            .collect();
-        let again: Vec<_> = s.iter().filter(|s| s.id != 99).map(|s| s.id).collect();
-        assert_eq!(ids, again, "the same entries, nothing new");
-        assert_eq!(i.clone().finish(false).songs.len(), 5);
-        assert_eq!(i.finish(true).songs.len(), 6);
+        assert_eq!((s[1].bars, s[1].tempo[0].bpm), (0, 120.0));
+        assert!(songs(&x, 1).is_empty(), "there is no second setlist");
     }
 
     #[test]

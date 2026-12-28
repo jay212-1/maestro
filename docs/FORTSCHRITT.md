@@ -14,6 +14,7 @@
 | 1.0-2 – Export, Vorhören | fertig (0.13.0, 2026-12-13) |
 | 1.0-3 – Tempo-Erkennung | fertig (0.14.0, 2026-12-13) |
 | 1.0-4 – Live-Click raus | fertig (1.0.0, 2026-12-13) |
+| 2.0 – ein Projekt pro Song, neue Tempo-Erkennung | fertig (2.0.0, 2026-12-28), nicht veröffentlicht |
 
 ## a – geprüft auf macOS (Intel)
 
@@ -170,3 +171,33 @@ Offen:
 
 - Nur in Tests geprüft (UI-Tests, Engine und Netz über Loopback), nicht am echten Audio-Interface, an echtem LTC oder
   mit echten Aufnahmen. Die offenen Punkte von 1.0 gelten weiter.
+
+## 2.0.0 – ein Projekt pro Song
+
+Der Code wurde am 2026-12-27 geschrieben, ohne ihn zu kompilieren, und am 2026-12-28 kompiliert und geprüft.
+
+Stand der Tests am 2026-12-28: alle Tests des Arbeitsbereichs laufen auf Linux durch (auch die des Fensters), clippy
+ohne Warnung auf Linux und Mac. Tempo-Erkennung an 36 künstlichen Songs mit freiem Tempo: 96 % der Schläge getroffen, die
+alte 78 %; an elf echten Aufnahmen nur nach Plausibilität geprüft (kein Vergleich mit gesetzten Schlägen). Schwach: leise Streicher ohne klare Einsätze
+und ein starkes Ritardando mit sofortigem A tempo. Vorhören an einem echten Ausgang des Macs geprüft (Start, Sprung, Stopp).
+Offen: Mitklopfen von Hand, Windows.
+
+Geschrieben:
+
+- Startfenster mit sortierbarer Songliste, neuer Song per Formular oder durch Ablegen einer Aufnahme.
+- Alte Shows mit mehreren Songs werden in eine Datei pro Song geteilt, das Original bleibt.
+- Neue Tempo-Erkennung für freies Tempo, mit Mittippen als Hilfe.
+- Vorhören im Programm selbst statt über einen Engine-Prozess.
+- Export pro Song, auch mehrere aus der Liste nacheinander.
+- Entfernt: Conductor-Screens, NDI, Show-Modus, Timecode-Eingang, Engine-Prozess, Einrichtung in vier Schritten.
+
+Offen:
+
+- Oberfläche ansehen (`MAESTRO_SHOTS`), auch im kleinsten Fenster.
+- Echte alte Shows teilen (an Kopien) und prüfen, ob Audio, Ansagen und Tempo stimmen.
+- Tempo-Erkennung mit echten Aufnahmen: zum Click gespielt, frei gespielt, leise Anfänge, mit und ohne Mittippen.
+- Vorhören am echten Interface, auch Abziehen und Wiederanstecken.
+- Exportierte WAV- und MP3-Dateien in Show Master und einem Playback-Rig abspielen.
+- Windows und Linux bauen und ansehen.
+- Die offenen Punkte früherer Versionen zu Screens, NDI, LTC/MTC und Engine (samt 8-Stunden-Dauertest) sind mit diesen
+  Teilen entfallen.

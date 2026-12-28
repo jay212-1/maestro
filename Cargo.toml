@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.4.1"
+version = "2.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.89"
@@ -14,11 +14,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 tracing = "0.1"
 mae-core = { path = "crates/mae-core" }
-mae-engine = { path = "crates/mae-engine" }
-mae-view = { path = "crates/mae-view" }
 sm-timecode = { path = "crates/sm-timecode" }
-sm-rtpmidi = { path = "crates/sm-rtpmidi" }
-sm-mdns = { path = "crates/sm-mdns" }
 mae-audio = { path = "crates/mae-audio" }
 mae-tempo = { path = "crates/mae-tempo" }
 
@@ -29,7 +25,7 @@ unsafe_code = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
-# The copies from Show Master (sm-*) are kept as they are.
+# The copy from Show Master (sm-timecode) is kept as it is.
 manual_is_multiple_of = "allow"
 chunks_exact_to_as_chunks = "allow"
 

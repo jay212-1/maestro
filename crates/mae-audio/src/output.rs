@@ -1,5 +1,5 @@
 //! The sound device, after Show Master's. Without one a silent thread keeps
-//! the time, so a song goes on and is heard again when the device is back.
+//! the time, so the position in a song moves on all the same.
 
 use crate::render::{pair, Controller, Renderer};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -12,6 +12,12 @@ use std::time::{Duration, Instant};
 /// Opening a device that takes longer has failed.
 const OPEN_TIME: Duration = Duration::from_secs(20);
 const SCRATCH: usize = 1024;
+
+/// `SHOWMASTER_NO_AUDIO_DEVICES=1` (as in Show Master): no device is listed
+/// or opened, only the silent output runs. For tests and release builds.
+pub fn no_audio_devices() -> bool {
+    std::env::var_os("SHOWMASTER_NO_AUDIO_DEVICES").is_some_and(|v| !v.is_empty() && v != "0")
+}
 
 pub struct Output {
     pub controller: Controller,
@@ -38,6 +44,9 @@ pub struct Devices(Vec<(String, Option<usize>)>);
 
 impl Devices {
     pub fn list(&mut self) -> Vec<mae_core::ipc::Device> {
+        if no_audio_devices() {
+            return Vec::new();
+        }
         // Not `output_devices`: it asks every device, every time.
         let Ok(all) = cpal::default_host().devices() else {
             return Vec::new();
@@ -73,6 +82,9 @@ fn most_channels(d: &cpal::Device) -> Option<usize> {
 impl Output {
     /// `device` `None`: the system's default. At least `channels` outputs if it has them.
     pub fn open(device: Option<String>, channels: usize) -> Result<Output, String> {
+        if no_audio_devices() {
+            return Err("no audio".into());
+        }
         let failed = Arc::new(AtomicBool::new(false));
         let (stop, stopped) = mpsc::channel::<()>();
         let (tx, rx) = mpsc::channel();
@@ -299,19 +311,4 @@ fn open(
             channels,
         },
     ))
-}
-
-/// The audio inputs of this computer (for LTC). Can take seconds.
-pub fn inputs() -> Vec<mae_core::ipc::Device> {
-    let Ok(all) = cpal::default_host().devices() else {
-        return Vec::new();
-    };
-    all.filter_map(|d| {
-        let c = d.default_input_config().ok()?;
-        Some(mae_core::ipc::Device {
-            name: d.name().ok()?,
-            channels: usize::from(c.channels()),
-        })
-    })
-    .collect()
 }

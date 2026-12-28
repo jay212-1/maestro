@@ -1,5 +1,5 @@
-//! What comes out of the renderer: every click on its sample, nothing
-//! allocated on the audio thread.
+//! Every click on its sample, and what comes out of the renderer: the stream
+//! as it is, nothing allocated on the audio thread.
 #![allow(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -10,6 +10,7 @@ use mae_core::tempo::Timeline;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
@@ -43,6 +44,8 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
+const RATE: u32 = 48_000;
+
 /// Render `frames` in changing block sizes; heap use while rendering.
 fn render(r: &mut Renderer, out: &mut Vec<f32>, frames: usize, channels: usize) -> u64 {
     let sizes = [64usize, 333, 512, 1, 1000, 127];
@@ -52,6 +55,7 @@ fn render(r: &mut Renderer, out: &mut Vec<f32>, frames: usize, channels: usize) 
         let n = sizes[i % sizes.len()].min(left);
         let mut buf = vec![0.0; n * channels];
         COUNTING.with(|c| c.set(true));
+        r.stamp(Duration::ZERO);
         r.render(&mut buf, channels);
         COUNTING.with(|c| c.set(false));
         out.extend(buf);
@@ -61,36 +65,13 @@ fn render(r: &mut Renderer, out: &mut Vec<f32>, frames: usize, channels: usize) 
     COUNT.with(Cell::get) - before
 }
 
-fn setup() -> (Controller, Renderer) {
-    let (c, r) = pair(48_000);
-    c.set_bus(0, &[0], 1.0);
-    c.set_bus(1, &[1], 1.0);
-    (c, r)
-}
-
-/// One-sample sounds: the output shows exactly where they start.
-fn impulses(at: &[u64]) -> Arc<Score> {
-    Arc::new(Score {
-        hits: at
-            .iter()
-            .map(|at| Hit {
-                at: *at,
-                sound: 0,
-                bus: Bus::Click,
-                gain: 0.5,
-            })
-            .collect(),
-        sounds: vec![Arc::new(vec![1.0])],
-        end: at.last().map_or(0, |a| a + 1),
-    })
-}
-
-fn peaks(out: &[f32], channel: usize) -> Vec<u64> {
-    out.chunks(2)
-        .enumerate()
-        .filter(|(_, f)| f[channel] != 0.0)
-        .map(|(i, _)| i as u64)
-        .collect()
+/// Send a stream of these stereo frames.
+fn play(c: &mut Controller, frames: &[[f32; 2]]) {
+    let (mut tx, rx) = rtrb::RingBuffer::new(frames.len() * 2);
+    for x in frames.iter().flatten() {
+        tx.push(*x).unwrap();
+    }
+    assert!(c.stream(rx));
 }
 
 #[test]
@@ -116,19 +97,16 @@ fn every_click_is_on_its_sample() {
     let want: Vec<u64> = time
         .beats
         .iter()
-        .map(|b| (b.t * 48_000.0).round() as u64)
+        .map(|b| (b.t * f64::from(RATE)).round() as u64)
         .collect();
-    let (mut c, mut r) = setup();
-    assert!(c.play(impulses(&want), 1000));
-    let mut out = Vec::new();
-    render(&mut r, &mut out, (time.end * 48_000.0) as usize + 2000, 2);
-    let got: Vec<u64> = peaks(&out, 0).iter().map(|p| p - 1000).collect();
+    let s = Score::new(&song, &time, &Click::default(), RATE, |_| None);
+    let got: Vec<u64> = s.hits.iter().map(|h| h.at).collect();
     assert_eq!(got, want);
-    assert!(peaks(&out, 1).is_empty(), "the click stays on its output");
+    assert!(s.hits.iter().all(|h| h.bus == Bus::Click));
 }
 
 #[test]
-fn announcements_have_their_own_output() {
+fn announcements_are_apart_from_the_click() {
     let song = Song {
         bars: 2,
         count_in: 0,
@@ -140,90 +118,106 @@ fn announcements_have_their_own_output() {
         ..Song::default()
     };
     let time = Timeline::new(&song);
-    let s = Score::new(&song, &time, &Click::default(), 48_000, |f| {
+    let s = Score::new(&song, &time, &Click::default(), RATE, |f| {
         assert_eq!(f, "x.wav");
         Some(Arc::new(vec![0.5; 10]))
     });
-    let (mut c, mut r) = setup();
-    c.play(Arc::new(s), 0);
-    let mut out = Vec::new();
-    render(&mut r, &mut out, 200_000, 2);
+    let said: Vec<&Hit> = s.hits.iter().filter(|h| h.bus == Bus::Say).collect();
+    assert_eq!(said.len(), 1);
     // Four beats before bar 2: at the start.
-    assert_eq!(peaks(&out, 1), (0..10).collect::<Vec<_>>());
+    assert_eq!(said[0].at, 0);
+    assert_eq!(s.sounds[said[0].sound].len(), 10);
 }
 
 #[test]
-fn joins_in_the_middle_and_skips_what_is_past() {
-    let (mut c, mut r) = setup();
-    c.play(impulses(&[0, 1000, 2000, 3000]), -1500);
+fn a_stream_is_heard_on_the_first_two_outputs() {
+    let frames: Vec<[f32; 2]> = (0..3000)
+        .map(|i| [i as f32 / 4000.0, -(i as f32) / 8000.0])
+        .collect();
+    let (mut c, mut r) = pair(RATE);
+    play(&mut c, &frames);
     let mut out = Vec::new();
-    render(&mut r, &mut out, 4000, 2);
-    assert_eq!(peaks(&out, 0), [500, 1500]);
+    render(&mut r, &mut out, 4000, 4);
+    for (i, f) in out.chunks(4).enumerate() {
+        let want = frames.get(i).copied().unwrap_or_default();
+        assert_eq!(f, [want[0], want[1], 0.0, 0.0], "frame {i}");
+    }
+    assert_eq!((c.streamed(), c.clock()), (3000, 4000));
+    // One output: both sides on it.
+    play(&mut c, &[[0.5, 0.25]]);
+    let mut out = Vec::new();
+    render(&mut r, &mut out, 2, 1);
+    assert_eq!(out, [0.375, 0.0]);
+    assert_eq!(c.streamed(), 1, "counted from its own start");
 }
 
 #[test]
-fn stopping_is_quick_and_smooth() {
-    let (mut c, mut r) = setup();
-    let long = Arc::new(Score {
-        hits: vec![Hit {
-            at: 0,
-            sound: 0,
-            bus: Bus::Click,
-            gain: 1.0,
-        }],
-        sounds: vec![Arc::new(vec![0.8; 48_000])],
-        end: 48_000,
-    });
-    c.play(long, 0);
+fn ending_is_quick_and_smooth() {
+    let (mut c, mut r) = pair(RATE);
+    play(&mut c, &[[0.8, 0.8]; 9600]);
     let mut out = Vec::new();
     render(&mut r, &mut out, 4800, 2);
-    c.stop();
+    assert!(c.end_stream());
     render(&mut r, &mut out, 4800, 2);
     let ch: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
     assert!((ch[4799] - 0.8).abs() < 1e-6);
     assert!(
-        ch[4800 + 241..].iter().all(|x| *x == 0.0),
+        ch[4800 + 242..].iter().all(|x| *x == 0.0),
         "over after 5 ms"
     );
     assert!(ch[4700..].windows(2).all(|w| (w[0] - w[1]).abs() < 0.01));
+    // The next one is as loud as ever.
+    play(&mut c, &[[0.8, 0.8]; 10]);
+    let mut out = Vec::new();
+    render(&mut r, &mut out, 10, 2);
+    assert_eq!(out, [0.8; 20]);
+}
+
+#[test]
+fn the_position_is_what_is_heard_not_what_was_rendered() {
+    let (mut c, mut r) = pair(RATE);
+    play(&mut c, &[[0.1, 0.1]; 9600]);
+    let mut buf = vec![0.0; 9600];
+    assert_eq!(c.heard(Instant::now()), 0.0);
+    // The device takes the stream, then holds back a second of sound.
+    r.render(&mut buf, 2);
+    r.stamp(Duration::from_secs(1));
+    let now = Instant::now();
+    r.render(&mut buf, 2);
+    assert_eq!(c.streamed(), 9600);
+    assert_eq!(c.heard(now), 0.0);
+    // 4800 frames were rendered at the stamp: heard one second after it.
+    let at = c.heard(now + Duration::from_secs(1));
+    assert!((4800.0..4900.0).contains(&at), "{at}");
+    // Never further than what there is.
+    assert_eq!(c.heard(now + Duration::from_secs(9)), 9600.0);
 }
 
 #[test]
 fn the_audio_thread_never_touches_the_heap() {
-    let song = Song {
-        bars: 100,
-        subdivision: 4,
-        tempo: vec![Tempo {
-            bpm: 300.0,
-            ..Tempo::default()
-        }],
-        ..Song::default()
-    };
-    let time = Timeline::new(&song);
-    let (mut c, mut r) = setup();
+    let (mut c, mut r) = pair(RATE);
     let (mut out, mut used) = (Vec::new(), 0);
-    let weak: Vec<_> = (0..60)
+    let feeds: Vec<_> = (0..60)
         .map(|i| {
-            let s = Arc::new(Score::new(&song, &time, &Click::default(), 48_000, |_| {
-                None
-            }));
-            let weak = Arc::downgrade(&s);
-            c.play(s, (i * 4000) as i64);
+            let (mut tx, rx) = rtrb::RingBuffer::new(4000);
+            for _ in 0..4000 {
+                tx.push(0.5f32).unwrap();
+            }
+            assert!(c.stream(rx));
             if i % 3 == 0 {
-                c.stop();
-                c.stop();
+                c.end_stream();
+                c.end_stream();
             }
             // Often faster than a fade takes.
             used += render(&mut r, &mut out, if i % 2 == 0 { 100 } else { 4000 }, 2);
-            c.set_bus(0, &[0, 1], i as f32 / 60.0);
-            weak
+            tx
         })
         .collect();
-    c.stop();
+    c.end_stream();
     used += render(&mut r, &mut out, 4000, 2);
     assert_eq!(used, 0);
     c.clean();
-    assert!(weak.iter().all(|w| w.upgrade().is_none()), "all freed here");
+    assert!(feeds.iter().all(|t| t.is_abandoned()), "all freed here");
     assert!(out.iter().all(|x| x.abs() <= 1.0));
 }
 

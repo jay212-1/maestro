@@ -13,7 +13,8 @@ use std::sync::Mutex;
 static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static REPAINT: Mutex<Option<egui::Context>> = Mutex::new(None);
 
-/// Queue files to open (called from the platform hook).
+/// Queue files to open (called from the platform hook, which only macOS has).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn push(paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;

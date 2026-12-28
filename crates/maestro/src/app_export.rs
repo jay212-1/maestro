@@ -1,40 +1,94 @@
-//! The Export window: which channels carry what, the format, songs or the
-//! whole setlist; the export runs beside the window.
+//! The Export window: which channels carry what, the format, the folder. One
+//! song (the open one) or several closed ones, each with its own settings; the
+//! export runs beside the window.
 
 use crate::app::App;
 use crate::look;
 use crate::theme;
 use crate::ui_buttons::{button, icon_only, Icon};
-use crate::ui_kit::{meta, sp};
-use egui::{ComboBox, DragValue, Grid, TextEdit, Ui};
-use mae_audio::export::{Placed, Report};
-use mae_core::export::{Channel, Content, Cut, Export, Format, Preset, Side};
-use mae_core::show::{FrameRate, Id, Show, Timecode};
+use crate::ui_kit::{meta, sp, status_mark, strong, ts, Status};
+use egui::{Color32, ComboBox, DragValue, Grid, Label, RichText, TextEdit, Ui};
+use mae_audio::export::{Names, Report};
+use mae_core::export::{Channel, Content, Export, Format, Preset, Side};
+use mae_core::show::Show;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 
-/// The window's own state (the settings are the show's).
+/// The window's own state (the settings are the song's).
 #[derive(Default)]
 pub struct ExportWindow {
-    /// Songs not exported.
-    pub(crate) left_out: Vec<Id>,
-    start_text: String,
-    /// The start has the focus: it is what was typed, not what is set.
-    start_typing: bool,
+    /// Songs of the list, exported without being opened, and what became of
+    /// them (while they are exported the job knows it). None: the open song.
+    several: Option<Vec<Row>>,
 }
 
 /// An export that is running.
 pub struct ExportJob {
-    done: Arc<AtomicU64>,
-    all: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<Result<Report, String>>,
-    /// Set the songs' timecode starts from the setlist file.
-    set_tc: Option<(Timecode, FrameRate)>,
+    shared: Arc<Shared>,
+    rx: mpsc::Receiver<News>,
+    rows: Vec<Row>,
+    /// Songs of the list, not the open one.
+    several: bool,
+}
+
+/// What the window and the export both see.
+#[derive(Default)]
+struct Shared {
+    /// Frames of the song being exported: made, and all of them.
+    done: AtomicU64,
+    all: AtomicU64,
+    cancel: AtomicBool,
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// How far the song is, 0..1.
+    fn part(&self) -> f32 {
+        let all = self.all.load(Ordering::Relaxed);
+        match all {
+            0 => 0.0,
+            _ => (self.done.load(Ordering::Relaxed) as f64 / all as f64) as f32,
+        }
+    }
+}
+
+/// A song to export.
+struct Source {
+    path: PathBuf,
+    /// As it is in the window; none: it is read from its file.
+    show: Option<Show>,
+}
+
+/// A song in the list of the window.
+struct Row {
+    name: String,
+    state: State,
+}
+
+enum State {
+    Waiting,
+    Running,
+    Made(Made),
+    Failed(String),
+}
+
+/// What was made of a song.
+struct Made {
     folder: PathBuf,
-    /// The show it is of.
-    show: PathBuf,
+    files: usize,
+    clipped: u64,
+    problems: Vec<String>,
+}
+
+enum News {
+    /// This song has begun; its name.
+    Started(usize, String),
+    Ended(usize, Result<Made, String>),
 }
 
 /// The folder exports go to.
@@ -45,7 +99,7 @@ pub(crate) fn folder(show_dir: &Path, e: &Export) -> PathBuf {
     }
 }
 
-/// Roles the show's stems have, for the channel menus.
+/// Roles the song's stems have, for the channel menus.
 fn roles(show: &Show) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for s in show.songs.iter().flat_map(|s| &s.stems) {
@@ -123,34 +177,35 @@ enum Do {
     Stop,
     Choose,
     OpenFolder,
+    Close,
 }
 
 impl App {
     pub fn toggle_export(&mut self) {
-        self.export = match self.export {
-            Some(_) => None,
-            None => Some(ExportWindow::default()),
+        self.export = match &self.export {
+            Some(w) if w.several.is_none() => None,
+            _ => Some(ExportWindow::default()),
         };
     }
 
+    /// Whichever Export window is open; also takes what the export says.
     pub(crate) fn export_window(&mut self, ctx: &egui::Context) {
         self.poll_export();
-        let Some(dir) = self
-            .doc
-            .as_ref()
-            .and_then(|d| d.path.parent())
-            .map(Path::to_path_buf)
-        else {
-            return;
-        };
-        let (Some(w), Some(doc)) = (&mut self.export, &mut self.doc) else {
+        match self.export.as_ref().map(|w| w.several.is_some()) {
+            Some(true) => self.several_window(ctx),
+            Some(false) => self.song_window(ctx),
+            None => {}
+        }
+    }
+
+    /// The open song: its settings.
+    fn song_window(&mut self, ctx: &egui::Context) {
+        let dir = self.dir();
+        let Some(doc) = &mut self.doc else {
+            self.export = None;
             return;
         };
         let before = doc.show.clone();
-        let rate = doc.show.rate;
-        if !w.start_typing {
-            w.start_text = start_tc(&doc.show).format(rate);
-        }
         let roles = roles(&doc.show);
         let mut todo = None;
         let job = self.export_job.as_ref();
@@ -262,73 +317,6 @@ impl App {
                 }
             });
             ui.checkbox(&mut e.split, "Each channel a file of its own (mono)");
-            ui.horizontal(|ui| {
-                look::choice(
-                    ui,
-                    &mut e.cut,
-                    Cut::Songs,
-                    Icon::List,
-                    "A file for each song",
-                );
-                look::choice(
-                    ui,
-                    &mut e.cut,
-                    Cut::Setlist,
-                    Icon::File,
-                    "The whole setlist in one file",
-                );
-            });
-            if e.cut == Cut::Setlist {
-                ui.horizontal(|ui| {
-                    ui.label("Between songs");
-                    ui.add(
-                        DragValue::new(&mut e.gap_secs)
-                            .range(0.0..=600.0)
-                            .speed(0.1)
-                            .suffix(" s"),
-                    );
-                    ui.add_space(12.0);
-                    ui.checkbox(
-                        &mut e.set_tc,
-                        "Set the songs' timecode starts; file starts at",
-                    );
-                    let r = ui.add(
-                        TextEdit::singleline(&mut w.start_text)
-                            .desired_width(110.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    w.start_typing = r.has_focus();
-                    match w.start_text.trim().parse::<Timecode>() {
-                        Ok(t) if r.changed() => e.start_tc = Some(t),
-                        Ok(_) => {}
-                        Err(_) => {
-                            ui.colored_label(theme::ERROR, "hh:mm:ss:ff");
-                        }
-                    }
-                });
-            }
-
-            look::section_with(ui, "Songs", |ui| {
-                let b = |i, t| button(i, t).quiet().small();
-                if ui.add(b(Icon::Close, "None")).clicked() {
-                    w.left_out = show.songs.iter().map(|s| s.id).collect();
-                }
-                if ui.add(b(Icon::Check, "All")).clicked() {
-                    w.left_out.clear();
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (i, s) in show.songs.iter().enumerate().filter(|(_, s)| !s.is_text()) {
-                    let mut on = !w.left_out.contains(&s.id);
-                    let name = format!("{} {}", show.number(i), s.title);
-                    if ui.checkbox(&mut on, name).changed() {
-                        match on {
-                            true => w.left_out.retain(|x| *x != s.id),
-                            false => w.left_out.push(s.id),
-                        }
-                    }
-                }
-            });
 
             look::section(ui, "Folder");
             let to = folder(&dir, &show.export);
@@ -349,11 +337,7 @@ impl App {
             ui.add_space(sp::M);
             match job {
                 Some(j) => {
-                    let (d, a) = (
-                        j.done.load(Ordering::Relaxed),
-                        j.all.load(Ordering::Relaxed),
-                    );
-                    let f = if a > 0 { d as f32 / a as f32 } else { 0.0 };
+                    let f = j.shared.part();
                     ui.horizontal(|ui| {
                         if ui
                             .add(button(Icon::Stop, "Stop").danger().height(38.0))
@@ -367,23 +351,16 @@ impl App {
                 }
                 None => {
                     let problem = show.export.problem();
-                    let none = show
-                        .songs
-                        .iter()
-                        .all(|s| s.is_text() || w.left_out.contains(&s.id));
-                    let ok = problem.is_none() && !none;
                     ui.horizontal(|ui| {
                         let b = button(Icon::Export, "Export files").primary();
                         if ui
-                            .add_enabled(ok, b.height(38.0).min_width(170.0))
+                            .add_enabled(problem.is_none(), b.height(38.0).min_width(170.0))
                             .clicked()
                         {
                             todo = Some(Do::Run);
                         }
                         if let Some(p) = &problem {
                             look::state(ui, theme::WARN, p);
-                        } else if none {
-                            look::state(ui, theme::WARN, "No song is chosen.");
                         }
                     });
                 }
@@ -395,11 +372,8 @@ impl App {
         }
         match todo {
             Some(Do::Run) => self.start_export(),
-            Some(Do::Stop) => {
-                if let Some(j) = &self.export_job {
-                    j.cancel.store(true, Ordering::Relaxed);
-                }
-            }
+            Some(Do::Stop) => self.stop_export(),
+            Some(Do::Close) => self.export = None,
             Some(Do::Choose) => {
                 if self.dialogs {
                     if let Some(p) = rfd::FileDialog::new().set_directory(&dir).pick_folder() {
@@ -421,124 +395,229 @@ impl App {
         }
     }
 
-    /// Start the export as the window has it.
+    /// Songs of the list: how far they are, then what became of them.
+    fn several_window(&mut self, ctx: &egui::Context) {
+        let job = self.export_job.as_ref().filter(|j| j.several);
+        let kept = self.export.as_ref().and_then(|w| w.several.as_ref());
+        let Some(rows) = job.map(|j| &j.rows).or(kept) else {
+            return;
+        };
+        let count = |f: fn(&State) -> bool| rows.iter().filter(|r| f(&r.state)).count();
+        let made = count(|s| matches!(s, State::Made(_)));
+        let ended = count(|s| matches!(s, State::Made(_) | State::Failed(_)));
+        let mut folders: Vec<&PathBuf> = Vec::new();
+        for r in rows {
+            if let State::Made(m) = &r.state {
+                if !folders.contains(&&m.folder) {
+                    folders.push(&m.folder);
+                }
+            }
+        }
+        let mut todo = None;
+        let mut show_folder = None;
+        let open = look::dialog(ctx, Icon::Export, "Export songs", 560.0, |ui| {
+            match job {
+                Some(j) => {
+                    let now = (ended + 1).min(rows.len());
+                    ui.label(format!("Song {now} of {}", rows.len()));
+                    let f = (ended as f32 + j.shared.part()) / rows.len().max(1) as f32;
+                    ui.horizontal(|ui| {
+                        let stop = button(Icon::Stop, "Stop").danger().height(38.0);
+                        if ui.add_enabled(!j.shared.stopped(), stop).clicked() {
+                            todo = Some(Do::Stop);
+                        }
+                        look::progress(ui, f, ui.available_width());
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                None => {
+                    let color = match made == rows.len() {
+                        true => theme::OK,
+                        false => theme::WARN,
+                    };
+                    ui.horizontal(|ui| look::state(ui, color, &songs_text(made, rows.len())));
+                }
+            }
+            look::section(ui, "Songs");
+            for r in rows {
+                row(ui, r, job.is_some());
+            }
+            if job.is_none() {
+                for f in &folders {
+                    let path = f.to_string_lossy();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(button(Icon::Eye, "Open folder").quiet().small())
+                            .clicked()
+                        {
+                            show_folder = Some(f.to_path_buf());
+                        }
+                        ui.add(Label::new(meta(path.as_ref())).truncate())
+                            .on_hover_text(path.as_ref());
+                    });
+                }
+                ui.add_space(sp::M);
+                let b = button(Icon::Check, "Done").primary().height(38.0);
+                if ui.add(b.min_width(120.0)).clicked() {
+                    todo = Some(Do::Close);
+                }
+            }
+        });
+        if let Some(f) = show_folder {
+            crate::app_files::open(&f);
+        }
+        // Closed while it runs: it goes on, a message says how it ended.
+        if !open || matches!(todo, Some(Do::Close)) {
+            self.export = None;
+        }
+        if matches!(todo, Some(Do::Stop)) {
+            self.stop_export();
+        }
+    }
+
+    fn stop_export(&self) {
+        if let Some(j) = &self.export_job {
+            j.shared.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Export the open song as the window has it.
     pub fn start_export(&mut self) {
         if self.export_job.is_some() {
             return;
         }
         let Some(doc) = &self.doc else { return };
-        let Some(dir) = doc.path.parent().map(Path::to_path_buf) else {
-            return;
+        let song = Source {
+            path: doc.path.clone(),
+            show: Some(doc.show.clone()),
         };
-        let (show, path) = (doc.show.clone(), doc.path.clone());
-        let left_out = self
-            .export
-            .as_ref()
-            .map(|w| w.left_out.clone())
-            .unwrap_or_default();
-        let pick: Vec<Id> = show
-            .songs
-            .iter()
-            .map(|s| s.id)
-            .filter(|id| !left_out.contains(id))
+        self.start_job(vec![song], false);
+    }
+
+    /// Export closed songs one after the other, each with its own settings.
+    /// One that fails does not stop the others.
+    pub fn export_files(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        if let Some(j) = &self.export_job {
+            if j.several {
+                self.export = Some(ExportWindow {
+                    several: Some(Vec::new()),
+                });
+            }
+            self.say("An export is running already".into(), theme::WARN);
+            return;
+        }
+        let songs = files
+            .into_iter()
+            .map(|path| Source {
+                // The open one may have edits that are not in its file yet.
+                show: self
+                    .doc
+                    .as_ref()
+                    .filter(|d| d.path == path)
+                    .map(|d| d.show.clone()),
+                path,
+            })
             .collect();
-        let to = folder(&dir, &show.export);
-        let done = Arc::new(AtomicU64::new(0));
-        let all = Arc::new(AtomicU64::new(0));
-        let cancel = Arc::new(AtomicBool::new(false));
+        if self.start_job(songs, true) {
+            self.export = Some(ExportWindow {
+                several: Some(Vec::new()),
+            });
+        }
+    }
+
+    fn start_job(&mut self, songs: Vec<Source>, several: bool) -> bool {
+        let rows = songs
+            .iter()
+            .map(|s| Row {
+                name: stem(&s.path),
+                state: State::Waiting,
+            })
+            .collect();
+        let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
-        let set_tc = (show.export.cut == Cut::Setlist && show.export.set_tc)
-            .then(|| (start_tc(&show), show.rate));
-        let (d, a, c, ctx, folder) = (
-            done.clone(),
-            all.clone(),
-            cancel.clone(),
-            self.ctx.clone(),
-            to.clone(),
-        );
+        let (theirs, ctx) = (shared.clone(), self.ctx.clone());
         let started = std::thread::Builder::new()
             .name("export".into())
             .spawn(move || {
-                let (planned, mut problems) =
-                    mae_audio::export::plan(&show, &dir, &pick, show.rate);
-                let r = mae_audio::export::run(&show.export, planned, &folder, &c, |x, y| {
-                    d.store(x, Ordering::Relaxed);
-                    a.store(y, Ordering::Relaxed);
-                })
-                .map(|mut r| {
-                    problems.append(&mut r.problems);
-                    r.problems = problems;
-                    if !r.files.is_empty() {
-                        let _ = std::fs::write(
-                            folder.join("Export summary.txt"),
-                            summary(&show, &r, set_tc),
-                        );
-                    }
-                    r
-                });
-                let _ = tx.send(r);
+                export_all(songs, &theirs, &tx, &ctx);
+                // The end is when nothing more can come: before the window looks.
+                drop(tx);
                 ctx.request_repaint();
             });
         match started {
             Ok(_) => {
                 self.export_job = Some(ExportJob {
-                    done,
-                    all,
-                    cancel,
+                    shared,
                     rx,
-                    set_tc,
-                    folder: to,
-                    show: path,
-                })
+                    rows,
+                    several,
+                });
+                true
             }
-            Err(e) => self.say(format!("Could not export: {e}"), theme::ERROR),
+            Err(e) => {
+                self.say(format!("Could not export: {e}"), theme::ERROR);
+                false
+            }
         }
     }
 
-    /// The end of an export.
+    /// What the export says, and its end.
     pub(crate) fn poll_export(&mut self) {
-        let Some(j) = &self.export_job else { return };
-        let r = match j.rx.try_recv() {
-            Ok(r) => r,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("the export stopped".into()),
+        let Some(j) = &mut self.export_job else {
+            return;
         };
-        let set_tc = j.set_tc;
-        let folder = j.folder.clone();
-        let doc = self.doc.as_mut().filter(|d| d.path == j.show);
-        self.export_job = None;
-        match r {
-            Err(e) => self.say(format!("Export: {e}"), theme::ERROR),
-            Ok(r) => {
-                if let (Some((start, rate)), Some(doc)) = (set_tc, doc) {
-                    let before = doc.show.clone();
-                    for (_, p) in &r.songs {
-                        if let Some(s) = doc.show.songs.iter_mut().find(|s| s.id == p.song) {
-                            s.tc_start = Some(Timecode::from_frame_number(
-                                start.to_frame_number(rate) + p.frames,
-                                rate,
-                            ));
-                        }
+        loop {
+            let (i, state) = match j.rx.try_recv() {
+                Ok(News::Started(i, name)) => {
+                    if let Some(r) = j.rows.get_mut(i) {
+                        r.name = name;
                     }
-                    self.edited(before);
+                    (i, State::Running)
                 }
-                let mut text =
-                    format!("Exported {} file(s) to {}", r.files.len(), folder.display());
-                if r.clipped > 0 {
-                    text.push_str(&format!(
-                        "; {} samples were too loud and cut off (lower a gain)",
-                        r.clipped
-                    ));
-                }
-                let color = match r.problems.is_empty() && r.clipped == 0 {
-                    true => theme::OK,
-                    false => theme::WARN,
-                };
-                if !r.problems.is_empty() {
-                    text.push_str(&format!(". Problems: {}", r.problems.join("; ")));
-                }
-                self.say(text, color);
+                Ok(News::Ended(i, Ok(m))) => (i, State::Made(m)),
+                Ok(News::Ended(i, Err(e))) => (i, State::Failed(e)),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            };
+            if let Some(r) = j.rows.get_mut(i) {
+                r.state = state;
             }
+        }
+        let Some(mut j) = self.export_job.take() else {
+            return;
+        };
+        if !j.shared.stopped() {
+            for r in &mut j.rows {
+                if matches!(r.state, State::Waiting | State::Running) {
+                    r.state = State::Failed("the export broke off".into());
+                }
+            }
+        }
+        if j.several {
+            if let Some(rows) = self.export.as_mut().and_then(|w| w.several.as_mut()) {
+                *rows = j.rows;
+                return;
+            }
+            // The window was closed.
+            let made = |r: &&Row| matches!(r.state, State::Made(_));
+            let n = j.rows.iter().filter(made).count();
+            let color = match n == j.rows.len() {
+                true => theme::OK,
+                false => theme::WARN,
+            };
+            self.say(songs_text(n, j.rows.len()), color);
+            return;
+        }
+        match j.rows.first().map(|r| &r.state) {
+            Some(State::Made(m)) => {
+                let (text, status) = made_text(m);
+                self.say(text, status.color());
+            }
+            Some(State::Failed(e)) => self.say(format!("Export: {e}"), theme::ERROR),
+            _ => self.say("Export stopped".into(), theme::WARN),
         }
     }
 
@@ -548,58 +627,189 @@ impl App {
     }
 }
 
-/// Where the setlist file starts: as set, or the first song's start now.
-fn start_tc(show: &Show) -> Timecode {
-    show.export.start_tc.unwrap_or_else(|| {
-        show.songs
-            .iter()
-            .find_map(|s| s.tc_start)
-            .unwrap_or_default()
-    })
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
-/// "Export summary.txt": the files, the songs in them, their timecode starts.
-fn summary(show: &Show, r: &Report, set_tc: Option<(Timecode, FrameRate)>) -> String {
-    let mut s = format!("{}\n\n", show.name);
-    let mut last: Option<&PathBuf> = None;
-    for (file, p) in &r.songs {
-        if last != Some(file) {
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            s.push_str(&format!("{name}\n"));
-            last = Some(file);
-        }
-        s.push_str(&song_line(p, set_tc));
+/// "3 songs exported", "2 of 3 songs exported".
+fn songs_text(made: usize, all: usize) -> String {
+    match (made, all) {
+        (1, 1) => "1 song exported".into(),
+        (m, a) if m == a => format!("{a} songs exported"),
+        (m, a) => format!("{m} of {a} songs exported"),
     }
-    if r.files.len() > r.songs.len() {
-        s.push_str("\nAll files:\n");
-        for f in &r.files {
-            s.push_str(&format!(
-                "  {}\n",
-                f.file_name().unwrap_or_default().to_string_lossy()
-            ));
+}
+
+fn made_text(m: &Made) -> (String, Status) {
+    let files = match m.files {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    };
+    let mut text = format!("Exported {files} to {}", m.folder.display());
+    if m.clipped > 0 {
+        text.push_str(&format!(
+            "; {} samples were too loud and cut off (lower a gain)",
+            m.clipped
+        ));
+    }
+    if !m.problems.is_empty() {
+        text.push_str(&format!(". Problems: {}", m.problems.join("; ")));
+    }
+    let status = match m.problems.is_empty() && m.clipped == 0 {
+        true => Status::Ok,
+        false => Status::Warn,
+    };
+    (text, status)
+}
+
+/// A song in the list, with what became of it below its name.
+fn row(ui: &mut Ui, r: &Row, running: bool) {
+    let (text, status) = match &r.state {
+        State::Waiting if running => ("Waiting".into(), Status::Off),
+        State::Running if running => ("Exporting…".into(), Status::Active),
+        State::Waiting | State::Running => ("Stopped, not exported".into(), Status::Off),
+        State::Made(m) => made_text(m),
+        State::Failed(e) => (format!("Not exported: {e}"), Status::Error),
+    };
+    let color: Color32 = match status {
+        Status::Warn | Status::Error => status.color(),
+        _ => theme::MUTED,
+    };
+    ui.horizontal_top(|ui| {
+        let (mark, _) = ui.allocate_exact_size(egui::vec2(12.0, 18.0), egui::Sense::hover());
+        status_mark(ui.painter(), mark, status);
+        ui.vertical(|ui| {
+            ui.add(Label::new(strong(&r.name)).truncate());
+            ui.add(Label::new(RichText::new(text).size(ts::META).color(color)).wrap());
+        });
+    });
+}
+
+/// The songs one after the other, in the export's thread.
+fn export_all(songs: Vec<Source>, shared: &Shared, tx: &mpsc::Sender<News>, ctx: &egui::Context) {
+    let mut names = Names::default();
+    // What each folder's summary says.
+    let mut summaries: Vec<(PathBuf, String)> = Vec::new();
+    for (i, song) in songs.into_iter().enumerate() {
+        if shared.stopped() {
+            break;
+        }
+        shared.done.store(0, Ordering::Relaxed);
+        shared.all.store(0, Ordering::Relaxed);
+        let named = |name: String| {
+            let _ = tx.send(News::Started(i, name));
+            ctx.request_repaint();
+        };
+        named(stem(&song.path));
+        // A damaged file that breaks its decoder costs this song only.
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            export_one(song, shared, &mut names, named)
+        }))
+        .unwrap_or_else(|_| Err("one of its files could not be worked with".into()));
+        let r = match r {
+            Err(_) if shared.stopped() => break,
+            Err(e) => Err(e),
+            Ok((made, text)) => {
+                let folder =
+                    std::fs::canonicalize(&made.folder).unwrap_or_else(|_| made.folder.clone());
+                match summaries.iter_mut().find(|(f, _)| *f == folder) {
+                    Some((_, all)) => {
+                        all.push('\n');
+                        all.push_str(&text);
+                    }
+                    None => summaries.push((folder, text)),
+                }
+                Ok(made)
+            }
+        };
+        let _ = tx.send(News::Ended(i, r));
+        ctx.request_repaint();
+    }
+    for (folder, text) in summaries {
+        let path = folder.join("Export summary.txt");
+        if let Err(e) = mae_core::file::atomic_write(&path, text.as_bytes()) {
+            tracing::warn!("export summary: {e}");
         }
     }
-    if !r.problems.is_empty() {
-        s.push_str("\nProblems:\n");
-        for p in &r.problems {
-            s.push_str(&format!("  {p}\n"));
+}
+
+/// One song; also its part of the summary.
+fn export_one(
+    song: Source,
+    shared: &Shared,
+    names: &mut Names,
+    named: impl Fn(String),
+) -> Result<(Made, String), String> {
+    let Source { path, show } = song;
+    let show = match show {
+        Some(s) => s,
+        None => mae_core::file::load(&path).map_err(|e| e.to_string())?,
+    };
+    let mut songs = show.songs.iter().filter(|s| !s.is_text());
+    if let (Some(s), None) = (songs.next(), songs.next()) {
+        if !s.title.trim().is_empty() {
+            named(s.title.clone());
         }
+    }
+    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let to = folder(&dir, &show.export);
+    let (planned, mut problems) = mae_audio::export::plan(&show, &dir);
+    if planned.is_empty() {
+        return Err(match problems.is_empty() {
+            true => "there is no song in the file".into(),
+            false => problems.join("; "),
+        });
+    }
+    let mut r = mae_audio::export::run(
+        &show.export,
+        planned,
+        &to,
+        names,
+        &shared.cancel,
+        |done, all| {
+            shared.done.store(done, Ordering::Relaxed);
+            shared.all.store(all, Ordering::Relaxed);
+        },
+    )?;
+    problems.append(&mut r.problems);
+    r.problems = problems;
+    let text = summary(&r);
+    let made = Made {
+        folder: to,
+        files: r.files.len(),
+        clipped: r.clipped,
+        problems: r.problems,
+    };
+    Ok((made, text))
+}
+
+/// A song in "Export summary.txt": its length, its time stamp, its files.
+fn summary(r: &Report) -> String {
+    let mut s = String::new();
+    for (_, p) in &r.songs {
+        let title = match p.title.trim() {
+            "" => "Untitled",
+            t => t,
+        };
+        let tc = p.tc.as_ref().map_or(String::new(), |t| format!("  TC {t}"));
+        let name = format!("{} {title}", p.number.trim());
+        s.push_str(&format!(
+            "{}  ({}){tc}\n",
+            name.trim_start(),
+            crate::app_edit::mmss(p.secs)
+        ));
+    }
+    for f in &r.files {
+        s.push_str(&format!(
+            "  {}\n",
+            f.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    for p in &r.problems {
+        s.push_str(&format!("  Problem: {p}\n"));
     }
     s
-}
-
-fn song_line(p: &Placed, set_tc: Option<(Timecode, FrameRate)>) -> String {
-    let tc = set_tc.map_or(String::new(), |(start, rate)| {
-        format!(
-            "  TC {}",
-            Timecode::from_frame_number(start.to_frame_number(rate) + p.frames, rate).format(rate)
-        )
-    });
-    format!(
-        "  {:>8}  {} {}  ({}){tc}\n",
-        crate::app_edit::mmss(p.at),
-        p.number,
-        p.title,
-        crate::app_edit::mmss(p.secs)
-    )
 }

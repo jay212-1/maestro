@@ -1,10 +1,13 @@
-//! Show files from elsewhere: old ones, damaged ones, ones edited by hand.
+//! Song files from elsewhere: old ones, damaged ones, ones edited by hand,
+//! and old shows split into songs.
 #![allow(clippy::unwrap_used)]
 
-use mae_core::blueprint;
-use mae_core::export::file_name;
+use mae_core::export::{file_name, Cut};
 use mae_core::file::{load, parse, save};
-use mae_core::show::{Show, Song};
+use mae_core::library::{needs_split, split};
+use mae_core::show::{ClickSound, Cue, FrameRate, Kind, Show, Song, Stem};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// A show as Maestro 0.x wrote it, with the fields that are gone since 1.0.
 const OLD: &str = r#"{
@@ -68,30 +71,126 @@ fn file_names_fit_every_disk() {
     assert_eq!(file_name("Console"), "Console");
 }
 
-#[test]
-fn a_song_played_twice_gets_no_second_timecode_start() {
-    let show = Show {
-        songs: vec![Song {
-            id: 1,
-            title: "Opening".into(),
-            number: "7".into(),
-            bars: 40,
-            tc_start: "01:00:00:00".parse().ok(),
-            ..Song::default()
-        }],
+/// Every file in `dir` with what is in it.
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .map(|p| (p.clone(), std::fs::read(&p).unwrap()))
+        .collect()
+}
+
+/// An old show with a text, two songs of the same name and one that has the
+/// name of the show file.
+fn setlist() -> Show {
+    let song = |id, title: &str| Song {
+        id,
+        title: title.into(),
+        bars: 8,
+        ..Song::default()
+    };
+    let mut show = Show {
+        name: "Gala".into(),
+        rate: FrameRate::F30,
+        songs: vec![
+            Song {
+                number: "7".into(),
+                tc_start: "01:00:00:00".parse().ok(),
+                stems: vec![Stem {
+                    id: 1,
+                    file: "Audio/Opening.wav".into(),
+                    ..Stem::default()
+                }],
+                cues: vec![Cue {
+                    audio: "Announcements/Verse.wav".into(),
+                    streamer_beats: 8,
+                    ..Cue::default()
+                }],
+                ..song(4, "Opening")
+            },
+            Song {
+                kind: Kind::Text,
+                text: "Hello".into(),
+                ..song(5, "Welcome")
+            },
+            song(6, "Opening"),
+            song(7, "Gala"),
+        ],
         ..Show::default()
     };
-    let x = blueprint::read(
-        r#"{"format": "showtime-exchange", "version": 1, "setlists": [{"entries": [
-            {"kind": "song", "title": "Opening"}, {"kind": "song", "title": "Opening"}]}]}"#,
-    )
-    .unwrap();
-    let out = blueprint::import(&show, &x, 0).finish(true);
-    assert_eq!(out.songs.len(), 2);
-    assert!(out.songs[0].tc_start.is_some());
+    show.click.sound = ClickSound::Wood;
+    show.export.cut = Cut::Setlist;
+    show.export.kbps = 320;
+    show
+}
+
+#[test]
+fn an_old_show_becomes_one_file_per_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |p: &str| dir.path().join(p);
+    let show = setlist();
+    // As an old version wrote it: not a byte of it may change.
+    let old = serde_json::to_string(&show).unwrap();
+    std::fs::write(at("Gala.maestro"), &old).unwrap();
+    std::fs::write(at("Opening.maestro"), "somebody's own file").unwrap();
+    let before = contents(dir.path());
+
+    let loaded = load(&at("Gala.maestro")).unwrap();
+    assert!(needs_split(&loaded));
+    let made = split(&loaded, &at("Gala.maestro")).unwrap();
     assert_eq!(
-        (out.songs[1].tc_start, out.songs[1].number.as_str()),
-        (None, "")
+        made,
+        [
+            at("Opening 2.maestro"),
+            at("Opening 3.maestro"),
+            at("Gala 2.maestro")
+        ],
+        "in the order of the show, without the text"
     );
-    assert_eq!(out.songs[1].bars, 40);
+    let after = contents(dir.path());
+    assert_eq!(after.len(), before.len() + 3, "nothing else is left there");
+    for (path, was) in &before {
+        assert_eq!(after.get(path), Some(was), "{}", path.display());
+    }
+
+    let first = load(&made[0]).unwrap();
+    assert!(!needs_split(&first));
+    assert_eq!(first.name, "Opening");
+    assert_eq!((first.click, first.rate), (show.click, show.rate));
+    assert_eq!((first.export.cut, first.export.kbps), (Cut::Songs, 320));
+    // The song as it was, its files still relative to the same folder.
+    assert_eq!(first.songs[0].stems[0].file, "Audio/Opening.wav");
+    assert_eq!(
+        first.songs,
+        [Song {
+            id: 1,
+            ..show.songs[0].clone()
+        }]
+    );
+    for p in &made {
+        assert_eq!(load(p).unwrap().songs.len(), 1);
+    }
+}
+
+#[test]
+fn a_show_without_songs_gives_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Gala.maestro");
+    let mut show = Show::default();
+    assert!(split(&show, &path).unwrap().is_empty());
+    show.songs.push(Song {
+        kind: Kind::Text,
+        ..Song::default()
+    });
+    assert!(split(&show, &path).unwrap().is_empty());
+    assert!(contents(dir.path()).is_empty());
+}
+
+#[test]
+fn a_split_into_a_folder_that_is_gone_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    assert!(split(&setlist(), &gone.join("Gala.maestro")).is_err());
+    assert!(!gone.exists());
 }

@@ -2,7 +2,7 @@
 //! export does with awkward names, damaged files and full disks.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use mae_audio::export::{plan, run, Report};
+use mae_audio::export::{plan, run, Names, Report};
 use mae_core::export::{Channel, Content, Cut, Preset, Side};
 use mae_core::show::{Cue, FrameRate, Show, Song, Stem, Tempo, TempoMode};
 use std::path::Path;
@@ -39,10 +39,17 @@ fn show(songs: Vec<Song>) -> Show {
 }
 
 fn export(show: &Show, dir: &Path) -> (Report, Vec<String>) {
-    let pick: Vec<u64> = show.songs.iter().map(|s| s.id).collect();
-    let (files, problems) = plan(show, dir, &pick, show.rate);
-    let go = AtomicBool::new(false);
-    let r = run(&show.export, files, &dir.join("out"), &go, |_, _| {}).unwrap();
+    let (files, problems) = plan(show, dir);
+    let (go, out) = (AtomicBool::new(false), dir.join("out"));
+    let r = run(
+        &show.export,
+        files,
+        &out,
+        &mut Names::default(),
+        &go,
+        |_, _| {},
+    )
+    .unwrap();
     (r, problems)
 }
 
@@ -281,45 +288,21 @@ fn stems_of_any_rate_length_and_width_stay_with_the_click() {
 }
 
 #[test]
-fn songs_of_a_setlist_start_on_their_timecode_frame() {
+fn a_file_saved_for_a_setlist_export_exports_its_song() {
     let dir = tempfile::tempdir().unwrap();
-    for rate in [
-        FrameRate::F23976,
-        FrameRate::F24,
-        FrameRate::F25,
-        FrameRate::F2997Df,
-        FrameRate::F2997Ndf,
-        FrameRate::F30,
-    ] {
-        let mut songs = Vec::new();
-        for (i, bpm) in [97.3, 131.0, 66.6].into_iter().enumerate() {
-            let mut s = song(i as u64 + 1, "Song", 5);
-            s.tempo = vec![tempo(1, bpm, 4, 4, false)];
-            songs.push(s);
-        }
-        let mut show = show(songs);
-        show.rate = rate;
-        show.export.cut = Cut::Setlist;
-        show.export.gap_secs = 1.234;
-        let (r, _) = export(&show, dir.path());
-        let clicks = starts(&read(&r.files[0])[0]);
-        assert_eq!(clicks.len(), 60);
-        let (num, den) = rate.rational();
-        let mut before = 0.0;
-        for (i, (_, p)) in r.songs.iter().enumerate() {
-            let at = p.frames as f64 * den as f64 / num as f64;
-            let got = clicks[i * 20] as f64 / 48_000.0;
-            assert!(
-                (got - at).abs() <= 1.0 / 48_000.0,
-                "{rate:?} {i}: {got} {at}"
-            );
-            if i > 0 {
-                let gap = at - before;
-                assert!((1.234..1.234 + 1.0 / 20.0).contains(&gap), "{gap}");
-            }
-            before = at + p.secs;
-        }
-    }
+    let mut show = show(vec![song(1, "Song", 5)]);
+    show.rate = FrameRate::F2997Df;
+    show.songs[0].tc_start = "01:00:00:00".parse().ok();
+    let (plain, _) = export(&show, dir.path());
+    let before = read(&plain.files[0]);
+    show.export.cut = Cut::Setlist;
+    show.export.gap_secs = 7.0;
+    show.export.start_tc = "02:00:00:00".parse().ok();
+    let (r, problems) = export(&show, dir.path());
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(names(&r), ["Song.wav"], "not the name of the show");
+    assert_eq!(read(&r.files[0]), before);
+    assert_eq!(r.songs[0].1.tc.as_deref(), Some("01:00:00;00"));
 }
 
 // ------------------------------------------------------- what went wrong
@@ -385,16 +368,17 @@ fn a_file_too_large_for_wav_is_refused_beforehand() {
     let dir = tempfile::tempdir().unwrap();
     let mut show = show(vec![song(1, "Song", 1)]);
     show.export.channels = Preset::Rig.channels();
-    let (mut files, _) = plan(&show, dir.path(), &[1], FrameRate::F25);
+    let (mut files, _) = plan(&show, dir.path());
     // 70 minutes, 8 channels of 24 bit.
-    files[0].parts[0].len = 70 * 60 * 48_000;
+    files[0].part.len = 70 * 60 * 48_000;
     let stop = AtomicBool::new(true);
+    let names = &mut Names::default();
     let out = dir.path().join("out");
-    let e = run(&show.export, files.clone(), &out, &stop, |_, _| {}).unwrap_err();
+    let e = run(&show.export, files.clone(), &out, names, &stop, |_, _| {}).unwrap_err();
     assert!(e.contains("4 GB"), "{e}");
     // Split into files of one channel each it fits.
     show.export.split = true;
-    let e = run(&show.export, files, &out, &stop, |_, _| {}).unwrap_err();
+    let e = run(&show.export, files, &out, names, &stop, |_, _| {}).unwrap_err();
     assert_eq!(e, "Export stopped");
 }
 
@@ -424,10 +408,10 @@ fn a_file_that_cannot_be_finished_leaves_nothing_half_done() {
     show.export.split = true;
     let out = dir.path().join("out");
     // A folder is in the way of the first file.
-    std::fs::create_dir_all(out.join("1 Song - Click.wav/x")).unwrap();
-    let (files, _) = plan(&show, dir.path(), &[1], FrameRate::F25);
-    let go = AtomicBool::new(false);
-    assert!(run(&show.export, files, &out, &go, |_, _| {}).is_err());
+    std::fs::create_dir_all(out.join("Song - Click.wav/x")).unwrap();
+    let (files, _) = plan(&show, dir.path());
+    let (go, names) = (AtomicBool::new(false), &mut Names::default());
+    assert!(run(&show.export, files, &out, names, &go, |_, _| {}).is_err());
     let left: Vec<_> = std::fs::read_dir(&out)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

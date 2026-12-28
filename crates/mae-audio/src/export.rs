@@ -1,10 +1,10 @@
-//! Export: songs of a show into WAV or MP3 files, as its export settings say.
+//! Export: a song into WAV or MP3 files, as its export settings say.
 
 use crate::bounce::{Bounce, Part, StemIn, BLOCK};
 use crate::score::Score;
 use crate::sound;
-use mae_core::export::{file_name, file_name_with, Cut, Export, Format};
-use mae_core::show::{FrameRate, Id, Show, Song};
+use mae_core::export::{file_name, file_name_with, Export, Format};
+use mae_core::show::{Id, Show, Song};
 use mae_core::tempo::Timeline;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -13,18 +13,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// A song in a file.
+/// The song in a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub song: Id,
     pub title: String,
     pub number: String,
-    /// Seconds from the start of its file.
-    pub at: f64,
     pub secs: f64,
-    /// Whole timecode frames from the start of its file (setlist files start
-    /// songs on a frame).
-    pub frames: u64,
+    /// Its time stamp: where the file starts on the timecode.
+    pub tc: Option<String>,
 }
 
 /// A file to be made, before it is made.
@@ -32,8 +29,8 @@ pub struct Placed {
 pub struct Planned {
     /// Without the ending (and without " - channel").
     pub name: String,
-    pub parts: Vec<Part>,
-    pub songs: Vec<Placed>,
+    pub part: Part,
+    pub song: Placed,
 }
 
 /// What was made.
@@ -140,43 +137,29 @@ pub fn part(show: &Show, song: &Song, sounds: &mut Sounds) -> Result<Part, Strin
     })
 }
 
-/// The name a song's file gets: "12 Title".
-fn song_name(show: &Show, i: usize, song: &Song) -> String {
+/// The name a song's file gets: its title, after its number if it has one.
+fn song_name(song: &Song) -> String {
     let title = match song.title.trim() {
         "" => "Untitled",
         t => t,
     };
-    file_name(&format!("{} {title}", show.number(i)))
+    match song.number.trim() {
+        "" => file_name(title),
+        n => file_name(&format!("{n} {title}")),
+    }
 }
 
-/// The files an export makes, from the songs picked (setlist order).
-pub fn plan(
-    show: &Show,
-    dir: &Path,
-    pick: &[Id],
-    tc_rate: FrameRate,
-) -> (Vec<Planned>, Vec<String>) {
-    let e = &show.export;
-    let mut sounds = Sounds::new(dir, e.rate);
+/// The files an export makes: one for each song, whatever `Export::cut` says
+/// (a file holds one song; one of an older Maestro may hold several). Also
+/// what is wrong: songs left out, announcements that are missing.
+pub fn plan(show: &Show, dir: &Path) -> (Vec<Planned>, Vec<String>) {
+    let rate = show.export.rate;
+    let mut sounds = Sounds::new(dir, rate);
     let mut files = Vec::new();
     let mut problems = Vec::new();
-    let (num, den) = tc_rate.rational();
-    let frame = |f: u64| f as f64 * den as f64 / num as f64;
-    let mut setlist = Planned {
-        name: file_name(match show.name.trim() {
-            "" => "Setlist",
-            n => n,
-        }),
-        parts: Vec::new(),
-        songs: Vec::new(),
-    };
-    let mut next = 0u64;
-    for (i, song) in show.songs.iter().enumerate() {
-        if song.is_text() || !pick.contains(&song.id) {
-            continue;
-        }
-        let name = song_name(show, i, song);
-        let mut p = match part(show, song, &mut sounds) {
+    for song in show.songs.iter().filter(|s| !s.is_text()) {
+        let name = song_name(song);
+        let part = match part(show, song, &mut sounds) {
             Ok(p) => p,
             Err(err) => {
                 sounds.take_missing();
@@ -188,40 +171,17 @@ pub fn plan(
         for m in sounds.take_missing() {
             problems.push(format!("{name}: an announcement is missing: {m}"));
         }
-        let secs = p.len as f64 / f64::from(e.rate);
-        match e.cut {
-            Cut::Songs => {
-                files.push(Planned {
-                    name: name.clone(),
-                    parts: vec![p],
-                    songs: vec![Placed {
-                        song: song.id,
-                        title: song.title.clone(),
-                        number: show.number(i),
-                        at: 0.0,
-                        secs,
-                        frames: 0,
-                    }],
-                });
-            }
-            Cut::Setlist => {
-                p.at = (frame(next) * f64::from(e.rate)).round() as u64;
-                let end = frame(next) + secs + e.gap_secs.clamp(0.0, 600.0);
-                setlist.songs.push(Placed {
-                    song: song.id,
-                    title: song.title.clone(),
-                    number: show.number(i),
-                    at: frame(next),
-                    secs,
-                    frames: next,
-                });
-                setlist.parts.push(p);
-                next = (end * num as f64 / den as f64).ceil() as u64;
-            }
-        }
-    }
-    if e.cut == Cut::Setlist && !setlist.parts.is_empty() {
-        files.push(setlist);
+        files.push(Planned {
+            name,
+            song: Placed {
+                song: song.id,
+                title: song.title.clone(),
+                number: song.number.clone(),
+                secs: part.len as f64 / f64::from(rate),
+                tc: song.tc_start.map(|t| t.format(show.rate)),
+            },
+            part,
+        });
     }
     (files, problems)
 }
@@ -327,19 +287,29 @@ impl Out {
     }
 }
 
-/// A name no other file of this export has (systems differ on whether
-/// "Click" and "click" are the same: here they are).
-fn unique(used: &mut HashSet<String>, name: &str) -> String {
-    let mut n = 1;
-    loop {
-        let try_it = match n {
-            1 => name.to_string(),
-            n => file_name_with(name, &format!(" ({n})")),
-        };
-        if used.insert(try_it.to_lowercase()) {
-            return try_it;
+/// The files made so far. Kept over the exports of several songs, so that
+/// two with the same title in one folder do not overwrite each other.
+#[derive(Debug, Default)]
+pub struct Names(HashSet<String>);
+
+impl Names {
+    /// A name no other file has (systems differ on whether "Click" and
+    /// "click" are the same: here they are).
+    fn unique(&mut self, folder: &Path, name: &str, ext: &str) -> PathBuf {
+        // One folder can be written in several ways.
+        let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let mut n = 1;
+        loop {
+            let try_it = match n {
+                1 => format!("{name}.{ext}"),
+                n => format!("{}.{ext}", file_name_with(name, &format!(" ({n})"))),
+            };
+            let key = real.join(&try_it).to_string_lossy().to_lowercase();
+            if self.0.insert(key) {
+                return folder.join(try_it);
+            }
+            n += 1;
         }
-        n += 1;
     }
 }
 
@@ -352,22 +322,23 @@ fn too_large(e: &Export, frames: u64) -> bool {
     e.format == Format::Wav && all > u64::from(u32::MAX) - 1024
 }
 
-/// Make the files in `folder`. `progress(done, all)` in frames.
+/// Make the files in `folder`; files from earlier exports are replaced, those
+/// in `names` are not. `progress(done, all)` in frames.
 pub fn run(
     e: &Export,
     planned: Vec<Planned>,
     folder: &Path,
+    names: &mut Names,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Report, String> {
     if let Some(p) = e.problem() {
         return Err(p);
     }
-    let frames = |p: &Planned| p.parts.iter().map(|p| p.at + p.len).max().unwrap_or(0);
-    if let Some(p) = planned.iter().find(|p| too_large(e, frames(p))) {
+    if let Some(p) = planned.iter().find(|p| too_large(e, p.part.len)) {
         return Err(format!(
             "\"{}\" would be larger than 4 GB, which is all a WAV file holds: make a file for \
-             each channel or for each song",
+             each channel",
             p.name
         ));
     }
@@ -376,16 +347,15 @@ pub fn run(
         Format::Wav => "wav",
         Format::Mp3 => "mp3",
     };
-    let all: u64 = planned.iter().map(frames).sum();
-    let mut used = HashSet::new();
+    let all: u64 = planned.iter().map(|p| p.part.len).sum();
     let mut done = 0u64;
     let mut report = Report::default();
-    for file in planned {
+    for Planned { name, part, song } in planned {
         let mut outs = Vec::new();
         let made: Result<(), String> = (|| {
             match e.split {
                 false => outs.push(Out::create(
-                    folder.join(format!("{}.{ext}", unique(&mut used, &file.name))),
+                    names.unique(folder, &name, ext),
                     (0..e.channels.len()).collect(),
                     e,
                 )?),
@@ -395,17 +365,12 @@ pub fn run(
                             "" => format!("{}", i + 1),
                             n => n.to_string(),
                         };
-                        let name = file_name_with(&file.name, &format!(" - {ch}"));
-                        let name = unique(&mut used, &name);
-                        outs.push(Out::create(
-                            folder.join(format!("{name}.{ext}")),
-                            vec![i],
-                            e,
-                        )?);
+                        let name = file_name_with(&name, &format!(" - {ch}"));
+                        outs.push(Out::create(names.unique(folder, &name, ext), vec![i], e)?);
                     }
                 }
             }
-            let mut b = Bounce::new(e.channels.clone(), e.rate, file.parts.clone());
+            let mut b = Bounce::new(e.channels.clone(), e.rate, vec![part]);
             let mut buf = Vec::new();
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -449,9 +414,7 @@ pub fn run(
             return Err(e);
         }
         if let Some(p) = first {
-            for s in file.songs {
-                report.songs.push((p.clone(), s));
-            }
+            report.songs.push((p, song));
         }
     }
     Ok(report)
@@ -461,7 +424,7 @@ pub fn run(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use mae_core::export::{Channel, Content, Preset};
+    use mae_core::export::{Channel, Content, Cut, Preset};
     use mae_core::show::{Stem, Tempo};
 
     fn song(id: Id, title: &str, bars: u32) -> Song {
@@ -484,37 +447,38 @@ mod tests {
         (ch, r.samples::<i32>().map(|s| s.unwrap()).collect())
     }
 
-    #[test]
-    fn songs_and_a_setlist_are_exported() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut show = Show {
-            name: "Tour/26".into(),
-            songs: vec![
-                song(1, "Opening", 2),
-                song(2, "Ballad", 1),
-                song(3, "Open", 0),
-            ],
-            ..Show::default()
-        };
-        show.songs[1].number = "7a".into();
-        let pick = [1, 2, 3];
-        let (files, problems) = plan(&show, dir.path(), &pick, FrameRate::F25);
-        assert_eq!(files.len(), 2);
-        assert_eq!(problems.len(), 1, "an open end without audio has no length");
-        assert_eq!(files[0].name, "1 Opening");
-        assert_eq!(files[1].name, "7a Ballad");
-        let out = dir.path().join("Export");
-        let r = run(
+    fn go(show: &Show, files: Vec<Planned>, out: &Path, names: &mut Names) -> Report {
+        run(
             &show.export,
             files,
-            &out,
+            out,
+            names,
             &AtomicBool::new(false),
             |_, _| {},
         )
-        .unwrap();
-        assert_eq!(r.files.len(), 2);
+        .unwrap()
+    }
+
+    #[test]
+    fn a_song_is_exported_as_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut show = Show {
+            songs: vec![song(1, "Opening", 2)],
+            ..Show::default()
+        };
+        // As a file of an older Maestro may have it: no difference.
+        show.export.cut = Cut::Setlist;
+        show.songs[0].tc_start = "01:00:00:00".parse().ok();
+        let (files, problems) = plan(&show, dir.path());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "Opening");
+        assert_eq!(files[0].song.tc.as_deref(), Some("01:00:00:00"));
+        let out = dir.path().join("Export");
+        let r = go(&show, files, &out, &mut Names::default());
+        assert_eq!(r.files, [out.join("Opening.wav")]);
         // Count-in bar + 2 bars at 120 = 6 s, plus the last click's ring.
-        let (ch, x) = read(&out.join("1 Opening.wav"));
+        let (ch, x) = read(&r.files[0]);
         assert_eq!(ch, 2);
         let frames = x.len() / 2;
         assert!(
@@ -532,34 +496,35 @@ mod tests {
         }
         assert!(x.iter().skip(1).step_by(2).all(|s| *s == 0), "no cues");
 
-        // The setlist: one file, songs start on a frame after the gap.
-        show.export.cut = Cut::Setlist;
-        show.export.gap_secs = 1.01;
-        show.export.split = true;
-        let (files, _) = plan(&show, dir.path(), &pick, FrameRate::F25);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].name, "Tour-26");
-        let s = &files[0].songs;
-        assert_eq!(s[0].frames, 0);
-        let want = ((s[0].secs + 1.01) * 25.0).ceil() as u64;
-        assert_eq!(s[1].frames, want);
-        assert_eq!(files[0].parts[1].at, want * 48_000 / 25);
-        let r = run(
-            &show.export,
-            files,
-            &out,
-            &AtomicBool::new(false),
-            |_, _| {},
-        )
-        .unwrap();
-        let names: Vec<String> = r
-            .files
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["Tour-26 - Click.wav", "Tour-26 - Cues.wav"]);
-        assert_eq!(read(&r.files[0]).0, 1);
-        assert!(!out.join("Tour-26 - Click.wav.part").exists());
+        // Its number is part of the name; an open end has no length.
+        show.songs[0].number = "7a".into();
+        assert_eq!(plan(&show, dir.path()).0[0].name, "7a Opening");
+        show.songs[0].bars = 0;
+        let (files, problems) = plan(&show, dir.path());
+        assert!(files.is_empty());
+        assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn songs_with_one_title_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("Export");
+        let of = |title: &str| Show {
+            songs: vec![song(1, title, 1)],
+            ..Show::default()
+        };
+        let (a, b) = (of("Reprise"), of("reprise"));
+        let mut names = Names::default();
+        let first = go(&a, plan(&a, dir.path()).0, &out, &mut names);
+        // The same folder, written another way.
+        let same = dir.path().join("Export/../Export");
+        let second = go(&b, plan(&b, dir.path()).0, &same, &mut names);
+        assert_eq!(first.files, [out.join("Reprise.wav")]);
+        assert_eq!(second.files, [same.join("reprise (2).wav")]);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        // The next export replaces them.
+        go(&a, plan(&a, dir.path()).0, &out, &mut Names::default());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
     }
 
     #[test]
@@ -596,16 +561,9 @@ mod tests {
             content: Content::Silence,
             gain_db: 0.0,
         });
-        let (files, problems) = plan(&show, dir.path(), &[1], FrameRate::F25);
+        let (files, problems) = plan(&show, dir.path());
         assert!(problems.is_empty(), "{problems:?}");
-        let r = run(
-            &show.export,
-            files,
-            dir.path(),
-            &AtomicBool::new(false),
-            |_, _| {},
-        )
-        .unwrap();
+        let r = go(&show, files, dir.path(), &mut Names::default());
         let (ch, x) = read(&r.files[0]);
         assert_eq!(ch, 9);
         let frames = x.len() / 9;
@@ -621,9 +579,10 @@ mod tests {
         assert!((at(30_000, 3) + v).abs() < 600);
         assert_eq!(at(30_000, 4), 0, "no BV");
         // Stopped: nothing is left behind.
-        let (files, _) = plan(&show, dir.path(), &[1], FrameRate::F25);
+        let (files, _) = plan(&show, dir.path());
         let out = dir.path().join("stopped");
-        assert!(run(&show.export, files, &out, &AtomicBool::new(true), |_, _| {}).is_err());
+        let (names, stop) = (&mut Names::default(), AtomicBool::new(true));
+        assert!(run(&show.export, files, &out, names, &stop, |_, _| {}).is_err());
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
     }
 }

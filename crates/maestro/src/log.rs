@@ -1,4 +1,4 @@
-//! The log file of a process: `<config>/logs/<name>.log`, the previous one
+//! The log file: `<config>/logs/<name>.log`, the previous one
 //! kept as `<name>.old.log`. `MAESTRO_LOG` sets the detail (as in Show Master).
 
 use std::fs::OpenOptions;
@@ -17,9 +17,7 @@ pub fn init(config: &Path, name: &str) {
     if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
         let filter =
             tracing_subscriber::EnvFilter::try_from_env("MAESTRO_LOG").unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new(
-                    "warn,maestro=info,mae_engine=info,mae_audio=info",
-                )
+                tracing_subscriber::EnvFilter::new("warn,maestro=info,mae_audio=info")
             });
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)

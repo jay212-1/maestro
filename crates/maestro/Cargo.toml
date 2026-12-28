@@ -1,6 +1,6 @@
 [package]
 name = "maestro"
-description = "Maestro: click, cues and conductor screen of the Showtime Suite"
+description = "Maestro: click tracks with cues and announcements, part of the Showtime Suite"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,25 +9,21 @@ publish = false
 
 [dependencies]
 mae-core.workspace = true
-mae-engine.workspace = true
 mae-audio.workspace = true
-mae-view.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit"] }
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
-libloading = "0.8"
-pollster = "0.4"
 dirs = "6"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }
 mae-tempo.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSResponder", "NSGraphics", "NSScreen"] }
-objc2-foundation = { version = "0.3", features = ["objc2-core-services", "NSAppleEventManager", "NSAppleEventDescriptor", "NSString", "NSURL", "NSObject", "NSArray", "NSGeometry"] }
+objc2-foundation = { version = "0.3", features = ["objc2-core-services", "NSAppleEventManager", "NSAppleEventDescriptor", "NSString", "NSURL", "NSObject", "NSArray"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Draws the window frame where the desktop leaves it to the program (Ubuntu's GNOME under Wayland).

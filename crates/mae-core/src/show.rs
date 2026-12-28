@@ -1,4 +1,7 @@
-//! The show: what a `.maestro` file holds. The songs are the setlist, in order.
+//! What a `.maestro` file holds: a project with one song. Files from before
+//! 2.0 are shows with a setlist of songs; `library::split` makes one file of
+//! each. What only those used (the conductor screen, streamers, texts) stays
+//! in the model, so that nothing is lost when a file is written again.
 
 use serde::{Deserialize, Serialize};
 pub use sm_timecode::{FrameRate, Timecode};
@@ -161,8 +164,8 @@ pub struct Stem {
     /// It starts this much after the start of the song's audio.
     pub offset_secs: f64,
     pub mute: bool,
-    /// How long the file is. Measured by the window for the engine; not part of
-    /// the show file.
+    /// How long the file is. Measured by the window for the listener; not part
+    /// of the song file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secs: Option<f64>,
 }
